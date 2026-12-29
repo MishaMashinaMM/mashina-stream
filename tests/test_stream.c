@@ -39,6 +39,7 @@ static void test_failure(void){
     uint8_t ring[8];mock m={raw,sizeof raw,0,8};ms_stream s;
     assert(!ms_init(&s,ring,sizeof ring,11025,44100,sizeof raw,read_mock,&m));
     assert(ms_refill(&s,8)==8);
+    int16_t out[16];ms_start(&s);ms_render(&s,out,4);
     assert(ms_refill(&s,8)==0&&s.read_errors==1&&s.io_failed);
 }
 static void test_wav(void){
