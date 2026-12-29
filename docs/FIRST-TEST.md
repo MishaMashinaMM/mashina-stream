@@ -1,4 +1,4 @@
-# MASHINA STREAM v0.5 — MIDI-triggered hardware test
+# MASHINA STREAM v0.6 — pitched polyphony hardware test
 
 **Experimental candidate.** Install only with the latest MASHINA LOADER on one
 previously tested old-flash-chip FM1. No OTA updater is embedded; do not use
@@ -10,30 +10,29 @@ simulation, but new-chip physical installation has not been verified here.
    Keep a known-good recovery FWSC available. Use the loader's ordinary
    verify/dry-run and same-device backup match workflow. Cancel on a mismatch or
    compatibility error. Do not disconnect power during installation.
-2. Prepare a FAT32 stick with six distinct mono signed PCM16 WAV files,
-   for example S44/M44/L44 and S22/M22/L22 (1/3/6 seconds at 44100/22050 Hz).
-   Use clear attacks with no leading silence. Root directory, 8.3 names.
-   11025 Hz also supported. For full-rate stress tests use six 44100 Hz files
-   or assign the same three files to multiple slots.
-3. Connect the stick via known-working powered USB OTG; connect the TRS MIDI
-   controller on channel 1 with pads sending notes 36–41. PLAY mounts and
-   selects the first six WAVs. Both OCT keys while stopped cycle slot
-   selection; OCT-/OCT+ browse its WAV, OCT- at first file turns it OFF,
-   OCT+ re-enables. PLAY again caches attacks; wait for MIDI ARMED.
-   No samples play until MIDI notes arrive. Output is centered in both channels.
-4. In ONE SHOT mode trigger individual notes, all six, rapid repeated hits
-   and short samples over long ones. Each retrigger restarts its slot; note-off
-   is ignored. Press both OCT keys while armed to switch GATE mode; note-off
-   (including velocity-zero note-on) stops immediately. CC120/123 stops all.
-   SELECT changes master volume. PLAY stops/disarms; PLAY again re-arms.
-   The 4 KiB attack cache is 46.4 ms at 44100 Hz, 92.9 ms at 22050 Hz.
-5. Report triggering latency, audible interruptions, per-slot U (cumulative
-   underrun frames), M (minimum live buffered bytes including remaining cached
-   attack, 0 before playback or for fully cached files), USB MAX, DMA LATE,
-   ISR maximum (microseconds), and MIDI LOST (RX/queue losses). Counters remain
-   visible after STOP; display refresh is throttled during streaming. If a
-   read fails, player disarms and requires normal remount via PLAY. No
-   artificial reboot required.
+2. Prepare six distinct mono signed PCM16 WAVs at 22050 Hz or 44100 Hz,
+   all recorded at C4 (MIDI note 60). Root directory of FAT32 stick, 8.3 names.
+   11025 Hz also supported. Use clear attacks. Connect TRS keyboard on channel 1.
+3. PLAY mounts; first six files are assigned to tracks 1–6, all ON, root
+   60 and channel 1. While stopped, short both OCT selects next track; hold
+   both OCT for 600 ms to cycle FILE, ON/OFF, ROOT, CH. OCT-/OCT+ adjust the
+   field; ON/OFF uses minus=OFF, plus=ON without losing file assignment.
+   PLAY arms and caches enabled files; wait for MIDI ARMED.
+4. With all six tracks ON, play C4 (six original-speed voices), C3
+   (half speed), C5 (double speed), then other notes. Test 22.05 kHz first,
+   then 44.1 kHz; six 44.1 kHz files an octave up demand 1.058 MB/s PCM
+   alone, which has NOT been established on hardware. Test chords.
+   STOP, turn five tracks OFF, re-arm; play chords on the remaining track.
+   Compare active/available VOICES, U, DMA LATE, MIDI LOST and STEAL.
+   Shared attack caches give 12 voice buffers with six distinct files,
+   17 with one. STEAL means oldest voice replaced when all buffers occupied;
+   PITCH counts note requests outside ±24 semitones of root, not bandwidth.
+5. Short both OCT while armed toggles ONE SHOT/GATE. Note-off stops only
+   matching notes in GATE; repeated same-track/note restarts its voice.
+   CC120/123 stops voices on the incoming channel. SELECT changes volume.
+   U is per-track cumulative underruns, M minimum live buffered bytes,
+   USB MAX/ISR microseconds, DMA LATE missed audio halves, LOST MIDI losses.
+   PLAY disarms and retains stats. No artificial reboot required.
 6. To return to the bootloader, hold both OCT keys at boot. Use your established
    loader/recovery workflow to install a known-good firmware if needed.
 

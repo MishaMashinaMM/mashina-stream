@@ -25,6 +25,8 @@ jobs:
             /tmp/mashina-multi-tests
             cc -std=c11 $flags -Wall -Wextra -Werror -Icore core/*.c tests/test_trigger.c -o /tmp/mashina-trigger-tests
             /tmp/mashina-trigger-tests
+            cc -std=c11 $flags -Wall -Wextra -Werror -Icore core/*.c tests/test_pitch.c -o /tmp/mashina-pitch-tests
+            /tmp/mashina-pitch-tests
             cc -std=c11 $flags -Wall -Wextra -Werror -Ifirmware tests/test_encoder.c -o /tmp/stream-encoder-tests
             /tmp/stream-encoder-tests
           done

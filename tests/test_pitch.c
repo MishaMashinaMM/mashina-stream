@@ -1,0 +1,173 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+#include "pitch.h"
+#include "midi.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+enum {BLOCKS=70000,FAT=1,DATA=601,OUT_RATE=44100};
+typedef struct {
+    pv_player *p;
+    uint32_t rate[PV_TRACKS],samples[PV_TRACKS],bytes[PV_TRACKS],clusters[PV_TRACKS];
+    uint32_t reads,ticks,frames,fail_after;
+    unsigned active,stalls,inject,check;
+    uint64_t frac,position;
+    uint32_t step;
+    unsigned expected_count;
+} disk;
+static void le(uint8_t *p,uint32_t v,unsigned n){while(n--){*p++=(uint8_t)v;v>>=8;}}
+static int16_t sample(unsigned lane,uint32_t i){return (int16_t)(7000+lane*1900+i%4093u);}
+static int16_t expected(disk *d,unsigned lane,uint64_t pos){
+    uint32_t at=(uint32_t)(pos>>16),frac=(uint32_t)pos&65535u;
+    if(at>=d->samples[lane])return 0;
+    int32_t x=sample(lane,at);
+    if(frac&&at+1u<d->samples[lane])x+=(sample(lane,at+1u)-x)*(int32_t)(frac>>1)/32768;
+    return (int16_t)x;
+}
+static void advance(disk *d,uint32_t us){
+    if(!d->active)return;
+    d->frac+=(uint64_t)us*OUT_RATE;
+    uint32_t frames=(uint32_t)(d->frac/1000000u);d->frac%=1000000u;
+    while(frames){
+        int16_t out[256];int32_t mix[128];
+        uint32_t n=frames>128?128:frames,reads=d->reads;
+        unsigned count=pv_active(d->p);
+        pv_render(d->p,out,mix,n);assert(d->reads==reads);
+        for(uint32_t i=0;i<n;i++){
+            assert(out[i*2]==out[i*2+1]);
+            if(d->check){
+                int32_t sum=0;
+                for(unsigned j=0;j<d->expected_count;j++)sum+=expected(d,j,d->position);
+                if(out[i*2]!=sum/(int32_t)(count?count:1)){fprintf(stderr,"rate=%u step=%u frame=%u position=%llu got=%d expected=%d count=%u U=%u\n",d->rate[0],d->step,d->frames+i,(unsigned long long)d->position,out[i*2],sum/(int32_t)(count?count:1),count,d->p->track[0].underruns);assert(0);}
+                d->position+=d->step;
+            }
+        }
+        d->frames+=n;frames-=n;
+    }
+}
+static void wav_header(disk *d,unsigned lane,uint8_t *h){
+    memset(h,0,44);memcpy(h,"RIFF",4);le(h+4,d->bytes[lane]-8,4);
+    memcpy(h+8,"WAVEfmt ",8);le(h+16,16,4);le(h+20,1,2);le(h+22,1,2);
+    le(h+24,d->rate[lane],4);le(h+28,d->rate[lane]*2,4);le(h+32,2,2);le(h+34,16,2);
+    memcpy(h+36,"data",4);le(h+40,d->samples[lane]*2,4);
+}
+static int read_sector(void *ctx,uint32_t lba,uint8_t *out){
+    disk *d=ctx;
+    uint32_t us=(++d->reads%173==0&&d->stalls)?18000:920;
+    if(d->active&&d->fail_after&&d->reads>=d->fail_after)return -1;
+    if(d->active&&d->inject&&lba>DATA){d->inject=0;pv_event(d->p,PV_EVENT(PV_ON,0,60),0);}
+    d->ticks+=us;advance(d,us); /* ISR may consume all rings mid-refill */
+    memset(out,0,512);
+    if(lba==0){
+        le(out+11,512,2);out[13]=1;le(out+14,1,2);out[16]=1;
+        le(out+32,BLOCKS,4);le(out+36,600,4);le(out+44,2,4);
+        out[510]=0x55;out[511]=0xaa;return 0;
+    }
+    if(lba>=FAT&&lba<DATA){
+        uint32_t first=(lba-FAT)*128;
+        for(unsigned j=0;j<128;j++){
+            uint32_t c=first+j,n=0;
+            if(c==2)n=0x0fffffff;
+            if(c>=3){
+                unsigned lane=(c-3)%PV_TRACKS;
+                uint32_t i=(c-3)/PV_TRACKS;
+                if(i<d->clusters[lane])n=i+1==d->clusters[lane]?0x0fffffff:c+PV_TRACKS;
+            }
+            le(out+4*j,n,4);
+        }
+        return 0;
+    }
+    if(lba==DATA){
+        for(unsigned i=0;i<PV_TRACKS;i++){
+            uint8_t *e=out+32*i;
+            memcpy(e,"TRACKA  WAV",11);e[5]=(uint8_t)('A'+i);e[11]=32;
+            le(e+26,3+i,2);le(e+28,d->bytes[i],4);
+        }
+        return 0;
+    }
+    if(lba>DATA){
+        uint32_t c=lba-DATA+2;
+        unsigned lane=(c-3)%PV_TRACKS;
+        uint32_t i=(c-3)/PV_TRACKS;
+        if(i>=d->clusters[lane])return -1;
+        uint8_t h[44];wav_header(d,lane,h);
+        for(unsigned j=0;j<512;j++){
+            uint32_t off=i*512u+j;
+            if(off<44)out[j]=h[off];
+            else if(off<d->bytes[lane]){
+                uint32_t p=off-44;
+                uint16_t v=(uint16_t)sample(lane,p/2);
+                out[j]=(uint8_t)(v>>(8*(p&1u)));
+            }
+        }
+        return 0;
+    }
+    return -1;
+}
+
+
+static uint32_t ticks(void *ctx){return ((disk *)ctx)->ticks;}
+static uint8_t pages[PV_PAGES][PV_PAGE];
+static void setup(disk *d,pv_player *p,mf_volume v[PV_TRACKS],mf_entry e[PV_TRACKS],unsigned rate){
+    memset(d,0,sizeof *d);memset(p,0,sizeof *p);d->p=p;
+    for(unsigned i=0;i<PV_TRACKS;i++){
+        d->rate[i]=rate;d->samples[i]=rate*2u;d->bytes[i]=44+2*d->samples[i];
+        d->clusters[i]=(d->bytes[i]+511)/512;
+    }
+    assert(!mf_mount(&v[0],read_sector,ticks,d,BLOCKS));
+    mf_dir dir;mf_root(&v[0],&dir);
+    for(unsigned i=0;i<PV_TRACKS;i++){assert(mf_next_wav(&dir,&e[i])==1);if(i)v[i]=v[0];}
+}
+static void until(disk *d,uint32_t end){
+    while(d->frames<end){int n=pv_service(d->p);assert(n>=0);if(!n)advance(d,500);}
+}
+static void exact(unsigned rate,unsigned tracks,unsigned note,uint32_t step){
+    disk d;pv_player p;mf_volume v[PV_TRACKS];mf_entry e[PV_TRACKS];
+    setup(&d,&p,v,e,rate);
+    for(unsigned i=0;i<tracks;i++)assert(!pv_prepare(&p,i,&v[i],&e[i],pages,60,0));
+    pv_arm(&p,pages);assert(p.capacity==PV_PAGES-tracks);
+    uint32_t reads=d.reads;pv_event(&p,PV_EVENT(PV_ON,0,note),0);
+    assert(d.reads==reads&&pv_active(&p)==tracks);
+    d.active=d.check=1;d.expected_count=tracks;d.step=step;
+    advance(&d,5000);until(&d,OUT_RATE/2u);
+    for(unsigned i=0;i<tracks;i++)assert(p.track[i].underruns==0);
+    pv_event(&p,PV_EVENT(PV_OFF,0,note),0);assert(pv_active(&p)==tracks);
+    pv_event(&p,PV_EVENT(PV_OFF,0,note),1);assert(!pv_active(&p));
+}
+static void poly(void){
+    disk d;pv_player p;mf_volume v[PV_TRACKS];mf_entry e[PV_TRACKS];setup(&d,&p,v,e,11025);
+    /* Two tracks share one attack, another channel is isolated. */
+    assert(!pv_prepare(&p,0,&v[0],&e[0],pages,60,0));
+    assert(!pv_prepare(&p,1,&v[1],&e[0],pages,60,1));
+    pv_arm(&p,pages);assert(p.samples==1&&p.capacity==17);
+    for(unsigned i=48;i<58;i++)pv_event(&p,PV_EVENT(PV_ON,0,i),0);
+    assert(pv_active(&p)==10&&pv_track_active(&p,0)==10&&!pv_track_active(&p,1));
+    d.active=1;until(&d,OUT_RATE/2);assert(p.track[0].underruns==0&&pv_active(&p)==10);
+    pv_event(&p,PV_EVENT(PV_ON,1,60),0);
+    assert(pv_active(&p)==11);
+    pv_event(&p,PV_EVENT(PV_OFF,0,48),1);assert(pv_active(&p)==10);
+    pv_event(&p,PV_EVENT(PV_ON,0,49),0);assert(pv_active(&p)==10);
+    for(unsigned i=60;i<72;i++)pv_event(&p,PV_EVENT(PV_ON,0,i),0);
+    assert(pv_active(&p)==17&&p.steals>0);
+    pv_event(&p,PV_EVENT(PV_PANIC,0,0),0);assert(pv_active(&p)<=1);
+    pv_stop(&p);assert(!pv_active(&p));
+    pv_event(&p,PV_EVENT(PV_ON,0,100),0);assert(p.rejected==1);
+    pv_event(&p,PV_EVENT(PV_ON,0,60),0);
+    d.active=1;until(&d,d.frames+OUT_RATE/4);
+    d.inject=1;until(&d,d.frames+OUT_RATE/2);assert(!d.inject&&p.track[0].underruns==0);
+    pv_event(&p,PV_EVENT(PV_ON,0,60),0);
+    d.fail_after=d.reads+1;
+    int rc=0;for(unsigned i=0;i<20&&rc>=0;i++)rc=pv_service(&p);assert(rc<0);
+}
+static void parser(void){
+    stream_midi m={0};
+    assert(!midi_pitched_byte(&m,0x92)&&!midi_pitched_byte(&m,60)&&!midi_pitched_byte(&m,0xf8));
+    assert(midi_pitched_byte(&m,127)==PV_EVENT(PV_ON,2,60));
+    assert(!midi_pitched_byte(&m,64)&&midi_pitched_byte(&m,0)==PV_EVENT(PV_OFF,2,64));
+    assert(!midi_pitched_byte(&m,0xb5)&&!midi_pitched_byte(&m,123)&&midi_pitched_byte(&m,0)==PV_EVENT(PV_PANIC,5,0));
+}
+int main(void){
+    parser();exact(44100,6,60,65536);exact(22050,6,72,65536);
+    exact(44100,1,72,131072);exact(44100,1,48,32768);
+    exact(22050,1,67,49096);poly();
+    puts("STREAM pitched layer, interpolation, shared cache, polyphony and MIDI tests PASS");
+}

@@ -6,4 +6,6 @@
 #define MIDI_PANIC 127u
 typedef struct {uint8_t status,first,got;} stream_midi;
 unsigned midi_byte(stream_midi *p,uint8_t b);
+/* v0.6 event: 3-bit type, 4-bit channel, 7-bit note; 0 = none. */
+unsigned midi_pitched_byte(stream_midi *p,uint8_t b);
 #endif

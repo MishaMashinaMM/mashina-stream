@@ -35,7 +35,7 @@ def check(blob, raw):
         need(not (flags & 4) or name == '.text', f'non-XIP executable {name}')
         alloc[name] = (addr,size)
     need('.text' in alloc and alloc['.text'][0] == XIP[0], 'no XIP text')
-    need('.bss' in alloc and alloc['.bss'][1] >= 73728, 'missing six streaming buffers and attack caches')
+    need('.bss' in alloc and alloc['.bss'][1] >= 73728, 'missing 72 KiB PCM page pool')
     if '.data' in alloc:
         need(alloc['.data'][0]+alloc['.data'][1] <= alloc['.bss'][0], 'data and BSS overlap')
     end = XIP[0]
