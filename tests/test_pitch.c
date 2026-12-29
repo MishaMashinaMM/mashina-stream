@@ -8,7 +8,7 @@ enum {BLOCKS=70000,FAT=1,DATA=601,OUT_RATE=44100};
 typedef struct {
     pv_player *p;
     uint32_t rate[PV_TRACKS],samples[PV_TRACKS],bytes[PV_TRACKS],clusters[PV_TRACKS];
-    uint32_t reads,ticks,frames,fail_after;
+    uint32_t reads,ticks,frames,fail_after,fat_reads,data_reads;
     unsigned active,stalls,inject,check;
     uint64_t frac,position;
     uint32_t step;
@@ -63,6 +63,7 @@ static int read_sector(void *ctx,uint32_t lba,uint8_t *out){
         out[510]=0x55;out[511]=0xaa;return 0;
     }
     if(lba>=FAT&&lba<DATA){
+        d->fat_reads++;
         uint32_t first=(lba-FAT)*128;
         for(unsigned j=0;j<128;j++){
             uint32_t c=first+j,n=0;
@@ -85,6 +86,7 @@ static int read_sector(void *ctx,uint32_t lba,uint8_t *out){
         return 0;
     }
     if(lba>DATA){
+        d->data_reads++;
         uint32_t c=lba-DATA+2;
         unsigned lane=(c-3)%PV_TRACKS;
         uint32_t i=(c-3)/PV_TRACKS;
@@ -123,7 +125,7 @@ static void until(disk *d,uint32_t end){
 static void exact(unsigned rate,unsigned tracks,unsigned note,uint32_t step){
     disk d;pv_player p;mf_volume v[PV_TRACKS];mf_entry e[PV_TRACKS];
     setup(&d,&p,v,e,rate);
-    for(unsigned i=0;i<tracks;i++)assert(!pv_prepare(&p,i,&v[i],&e[i],pages,60,0));
+    for(unsigned i=0;i<tracks;i++)assert(!pv_prepare(&p,i,&v[0],&e[i],pages,60,0));
     pv_arm(&p,pages);assert(p.capacity==PV_PAGES-tracks);
     uint32_t reads=d.reads;pv_event(&p,PV_EVENT(PV_ON,0,note),0);
     assert(d.reads==reads&&pv_active(&p)==tracks);
@@ -137,7 +139,7 @@ static void poly(void){
     disk d;pv_player p;mf_volume v[PV_TRACKS];mf_entry e[PV_TRACKS];setup(&d,&p,v,e,11025);
     /* Two tracks share one attack, another channel is isolated. */
     assert(!pv_prepare(&p,0,&v[0],&e[0],pages,60,0));
-    assert(!pv_prepare(&p,1,&v[1],&e[0],pages,60,1));
+    assert(!pv_prepare(&p,1,&v[0],&e[0],pages,60,1));
     pv_arm(&p,pages);assert(p.samples==1&&p.capacity==17);
     for(unsigned i=48;i<58;i++)pv_event(&p,PV_EVENT(PV_ON,0,i),0);
     assert(pv_active(&p)==10&&pv_track_active(&p,0)==10&&!pv_track_active(&p,1));
@@ -158,6 +160,39 @@ static void poly(void){
     d.fail_after=d.reads+1;
     int rc=0;for(unsigned i=0;i<20&&rc>=0;i++)rc=pv_service(&p);assert(rc<0);
 }
+static void pool_check(const pv_player *p){
+    unsigned used=0;uint8_t seen[PV_MAX_SECTORS]={0};
+    for(unsigned i=0;i<p->free_count;i++){unsigned id=p->free_ids[i];assert(id<p->sector_count&&!seen[id]);seen[id]=1;}
+    for(unsigned i=0;i<p->capacity;i++)for(unsigned j=0;j<PV_BLOCKS;j++){
+        unsigned id=p->voice[i].blocks[j];
+        if(id!=PV_NO_BLOCK){assert(id<p->sector_count&&!seen[id]);seen[id]=1;used++;}
+    }
+    assert(used+p->free_count==p->sector_count);
+}
+static void adaptive(void){
+    disk d;pv_player p;mf_volume v[PV_TRACKS];mf_entry e[PV_TRACKS];setup(&d,&p,v,e,44100);
+    assert(!pv_prepare(&p,0,&v[0],&e[0],pages,60,0));
+    assert(!(p.sample[0].offset&511u));
+    pv_arm(&p,pages);pool_check(&p);
+    pv_event(&p,PV_EVENT(PV_ON,0,54),0);
+    for(unsigned i=0;i<PV_BLOCKS;i++)assert(pv_service(&p)>0);
+    assert(p.voice[0].produced==8192);pool_check(&p);
+    d.active=1;
+    for(unsigned n=55;n<60;n++)pv_event(&p,PV_EVENT(PV_ON,0,n),0);
+    until(&d,OUT_RATE);assert(pv_active(&p)==6);
+    assert(p.track[0].underruns==0);pool_check(&p);
+    /* Every stream has a private FAT sector even with shared sample.
+       Compare physical cache traffic to PCM reads. */
+    assert(d.fat_reads*5u<d.data_reads);
+    printf("same-WAV six voices: FAT reads=%u, data reads=%u, underruns=%u\n",d.fat_reads,d.data_reads,p.track[0].underruns);
+    pv_stop(&p);assert(!pv_service(&p));assert(p.free_count==p.sector_count);pool_check(&p);
+    /* Fill beyond six voices, force shrinking quotas, then reclaim all. */
+    for(unsigned n=48;n<58;n++)pv_event(&p,PV_EVENT(PV_ON,0,n),0);
+    d.active=0;while(pv_service(&p)>0){}pool_check(&p);
+    assert(pv_active(&p)==10);
+    for(unsigned i=0;i<10;i++)assert(p.voice[i].produced<=13u*PV_SECTOR);
+    pv_stop(&p);assert(!pv_service(&p));pool_check(&p);
+}
 static void parser(void){
     stream_midi m={0};
     assert(!midi_pitched_byte(&m,0x92)&&!midi_pitched_byte(&m,60)&&!midi_pitched_byte(&m,0xf8));
@@ -168,6 +203,6 @@ static void parser(void){
 int main(void){
     parser();exact(44100,6,60,65536);exact(22050,6,72,65536);
     exact(44100,1,72,131072);exact(44100,1,48,32768);
-    exact(22050,1,67,49096);poly();
+    exact(22050,1,67,49096);poly();adaptive();
     puts("STREAM pitched layer, interpolation, shared cache, polyphony and MIDI tests PASS");
 }

@@ -7,9 +7,7 @@
 #define MF_NONE UINT32_MAX
 static uint16_t le16(const uint8_t *p){return (uint16_t)(p[0]|(uint16_t)p[1]<<8);}
 static uint32_t le32(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
-static int sector(mf_volume *v,uint32_t lba,int fat){
-    uint32_t *cached=fat?&v->fat_cached:&v->data_cached;
-    uint8_t *buf=fat?v->fat:v->data;
+static int cached_sector(mf_volume *v,uint32_t lba,uint32_t *cached,uint8_t *buf){
     if(lba>=v->blocks)return -1;
     if(*cached==lba)return 0;
     *cached=MF_NONE;
@@ -23,6 +21,9 @@ static int sector(mf_volume *v,uint32_t lba,int fat){
     if(rc){v->errors++;return -1;}
     *cached=lba;
     return 0;
+}
+static int sector(mf_volume *v,uint32_t lba,int fat){
+    return cached_sector(v,lba,fat?&v->fat_cached:&v->data_cached,fat?v->fat:v->data);
 }
 static int cluster_ok(mf_volume *v,uint32_t c){return c>=2&&c<=v->max_cluster;}
 static uint32_t data_lba(mf_volume *v,uint32_t c){return v->data_lba+(c-2u)*v->spc;}
@@ -57,12 +58,15 @@ int mf_mount(mf_volume *v,mf_sector_fn read,mf_ticks_fn ticks,void *ctx,uint32_t
     }
     return -1;
 }
-static int next(mf_volume *v,uint32_t c,uint32_t *n){
-    if(!cluster_ok(v,c)||c/128>=v->fat_sectors||sector(v,v->fat_lba+c/128,1))return -1;
-    *n=le32(v->fat+(c%128)*4)&0x0fffffff;
+static int next_cached(mf_volume *v,uint32_t c,uint32_t *n,mf_fat_cache *cache){
+    if(!cluster_ok(v,c)||c/128>=v->fat_sectors)return -1;
+    uint32_t lba=v->fat_lba+c/128;
+    if(cache?cached_sector(v,lba,&cache->lba,cache->data):sector(v,lba,1))return -1;
+    *n=le32((cache?cache->data:v->fat)+(c%128)*4)&0x0fffffff;
     if(*n>=0x0ffffff8)return 0;
     return cluster_ok(v,*n)?1:-1;
 }
+static int next(mf_volume *v,uint32_t c,uint32_t *n){return next_cached(v,c,n,0);}
 /* Brent cycle detector, O(1) state, no additional sector reads. */
 static int cycle(uint32_t c,uint32_t *anchor,uint32_t *power,uint32_t *len){
     if(c==*anchor)return -1;
@@ -110,7 +114,7 @@ int mf_read_at(void *ctx,uint32_t off,uint8_t *out,uint32_t n){
     while(n){
         while(f->cluster_index<off/cs){
             uint32_t c;
-            if(next(v,f->cluster,&c)!=1||cycle(c,&f->cycle_anchor,&f->cycle_power,&f->cycle_len))goto fail;
+            if(next_cached(v,f->cluster,&c,f->cache)!=1||cycle(c,&f->cycle_anchor,&f->cycle_power,&f->cycle_len))goto fail;
             f->cluster=c;f->cluster_index++;
         }
         if(sector(v,data_lba(v,f->cluster)+(off%cs)/512u,0))goto fail;

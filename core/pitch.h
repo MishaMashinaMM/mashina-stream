@@ -7,6 +7,10 @@
 #define PV_PAGE 4096u
 #define PV_PAGES 18u
 #define PV_MAX_VOICES (PV_PAGES-1u)
+#define PV_SECTOR 512u
+#define PV_BLOCKS 16u
+#define PV_MAX_SECTORS (PV_MAX_VOICES*8u)
+#define PV_NO_BLOCK 255u
 #define PV_ON 1u
 #define PV_OFF 2u
 #define PV_PANIC 3u
@@ -22,8 +26,9 @@ typedef struct {
 } pv_track;
 typedef struct {
     mf_file file;
-    uint8_t *ring;
-    uint32_t offset;
+    mf_fat_cache fat;
+    uint8_t blocks[PV_BLOCKS];
+    uint32_t offset,released;
     volatile uint32_t produced,consumed,epoch,generation,active,pos;
     uint32_t frac,step,age;
     volatile unsigned track,note;
@@ -32,6 +37,9 @@ typedef struct {
     pv_sample sample[PV_TRACKS];
     pv_track track[PV_TRACKS];
     pv_voice voice[PV_MAX_VOICES];
+    uint8_t (*pool)[PV_PAGE];
+    uint8_t free_ids[PV_MAX_SECTORS];
+    unsigned free_count,sector_count;
     unsigned mask,samples,capacity,next;
     uint32_t age;
     volatile uint32_t steals,rejected;

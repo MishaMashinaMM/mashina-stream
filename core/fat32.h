@@ -14,6 +14,7 @@ typedef struct {
     uint32_t data_cached,fat_cached,reads,errors,max_read_ticks;
     uint8_t data[512],fat[512];
 } mf_volume;
+typedef struct {uint32_t lba;uint8_t data[512];} mf_fat_cache;
 typedef struct {uint32_t cluster,size;char name[23];} mf_entry;
 typedef struct {
     mf_volume *v;
@@ -25,6 +26,7 @@ typedef struct {
     mf_entry entry;
     uint32_t cluster,cluster_index,cycle_anchor,cycle_power,cycle_len;
     uint8_t failed;
+    mf_fat_cache *cache; /* optional independent FAT-sector cache */
 } mf_file;
 int mf_mount(mf_volume *v,mf_sector_fn read,mf_ticks_fn ticks,void *ctx,uint32_t blocks);
 void mf_root(mf_volume *v,mf_dir *d);

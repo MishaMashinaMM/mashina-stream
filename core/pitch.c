@@ -16,17 +16,36 @@ int pv_prepare(pv_player *p,unsigned t,mf_volume *v,const mf_entry *e,
         if(i>=PV_TRACKS)return -1;
         pv_sample *s=&p->sample[i];mw_wav w;
         if(mf_open(v,&s->start,e)||mw_parse(mf_read_at,&s->start,e->size,&w))return -1;
-        uint32_t bytes=w.data_bytes<PV_PAGE?w.data_bytes:PV_PAGE;
+        /* End the attack at a file-sector boundary so every body block
+           is read once, including across wrap and interleaved file heads. */
+        uint32_t bytes=PV_PAGE-(w.data_offset&(PV_SECTOR-1u));
+        if(w.data_bytes<bytes)bytes=w.data_bytes;
         if(mf_read_at(&s->start,w.data_offset,pages[i],bytes))return -1;
         s->attack=pages[i];s->cached=bytes/2;s->samples=w.data_bytes/2;
         s->offset=w.data_offset+bytes;s->rate=w.sample_rate;p->samples++;
     }
-    p->track[t]=(pv_track){.sample=i,.root=root,.channel=channel,.min_buffered=2u*PV_PAGE};
+    p->track[t]=(pv_track){.sample=i,.root=root,.channel=channel,.min_buffered=UINT32_MAX};
     p->mask|=1u<<t;return 0;
 }
 void pv_arm(pv_player *p,uint8_t pages[PV_PAGES][PV_PAGE]){
     p->capacity=p->samples?PV_PAGES-p->samples:0;
-    for(unsigned i=0;i<p->capacity;i++)p->voice[i].ring=pages[p->samples+i];
+    p->pool=pages+p->samples;p->sector_count=p->capacity*8u;p->free_count=p->sector_count;
+    for(unsigned i=0;i<p->free_count;i++)p->free_ids[i]=(uint8_t)i;
+    for(unsigned i=0;i<p->capacity;i++){
+        memset(p->voice[i].blocks,PV_NO_BLOCK,PV_BLOCKS);
+        p->voice[i].fat.lba=UINT32_MAX;
+    }
+}
+static uint8_t *block_ptr(const pv_player *p,unsigned id){
+    return p->pool[id>>3]+(id&7u)*PV_SECTOR;
+}
+static void release_block(pv_player *p,pv_voice *a,unsigned i){
+    unsigned id=a->blocks[i];
+    if(id!=PV_NO_BLOCK){a->blocks[i]=PV_NO_BLOCK;p->free_ids[p->free_count++]=(uint8_t)id;}
+}
+static void release_all(pv_player *p,pv_voice *a){
+    a->epoch=0;BARRIER();
+    for(unsigned i=0;i<PV_BLOCKS;i++)release_block(p,a,i);
 }
 static void stop(pv_voice *a){a->active=0;if(++a->generation==0)a->generation=1;}
 void pv_stop(pv_player *p){for(unsigned i=0;i<p->capacity;i++)stop(&p->voice[i]);}
@@ -87,45 +106,72 @@ int pv_headroom(const pv_player *p){
     }return 1;
 }
 int pv_service(pv_player *p){
-    unsigned pick=p->capacity;uint32_t best=0,rate=0,chosen_gen=0;
+    unsigned pick=p->capacity,live=0;uint32_t best=0,rate=0,chosen_gen=0;
+    /* Reclaim only fully consumed blocks. Old generations are inaccessible
+       to the IRQ even if a note interrupts this foreground cleanup. */
+    for(unsigned i=0;i<p->capacity;i++){
+        pv_voice *a=&p->voice[i];
+        if(!a->active){if(a->epoch)release_all(p,a);continue;}
+        uint32_t gen=a->generation;const pv_sample *s=sample_of(p,a);
+        if(a->epoch!=gen){
+            release_all(p,a);
+            a->file=s->start;a->file.cache=&a->fat;a->offset=s->offset;
+            a->produced=a->consumed=a->released=0;
+            BARRIER();a->epoch=gen;
+        }
+        if(a->generation!=gen||!a->active)continue;
+        uint32_t end=a->consumed/PV_SECTOR;
+        while(a->released<end){release_block(p,a,a->released&(PV_BLOCKS-1u));a->released++;}
+        if(!all_read(a,s))live++;
+    }
+    if(!live||!p->free_count)return 0;
+    unsigned quota=p->sector_count/live;
+    if(quota>PV_BLOCKS)quota=PV_BLOCKS;
+    if(!quota)quota=1;
     for(unsigned j=0;j<p->capacity;j++){
         unsigned i=(p->next+j)%p->capacity;pv_voice *a=&p->voice[i];
         if(!a->active)continue;
         uint32_t gen=a->generation;const pv_sample *s=sample_of(p,a);
-        if(s->cached==s->samples)continue;
-        if(a->epoch!=gen){
-            a->epoch=0;BARRIER();
-            a->file=s->start;a->offset=s->offset;a->produced=a->consumed=0;
-            BARRIER();a->epoch=gen;
-        }
-        if(!a->active||a->generation!=gen)continue;
-        if(all_read(a,s)||PV_PAGE-(a->produced-a->consumed)<512u)continue;
+        if(a->epoch!=gen||all_read(a,s))continue;
+        uint32_t blocks=(a->produced/PV_SECTOR+!!(a->produced&(PV_SECTOR-1u)))-a->released;
+        if(blocks>=quota)continue;
         uint32_t fill=available(a,s),r=a->step;
         if(pick==p->capacity||fill*rate<best*r){pick=i;best=fill;rate=r;chosen_gen=gen;}
     }
     if(pick==p->capacity)return 0;
     pv_voice *a=&p->voice[pick];p->next=(pick+1u)%p->capacity;
     if(!a->active||a->generation!=chosen_gen||a->epoch!=chosen_gen)return 0;
-    /* Use the file cursor, not mutable track/note, after this point.
-       A retrigger during read cannot consume this stale epoch. */
-    uint32_t prod=a->produced,cons=a->consumed,off=a->offset;
+    uint32_t prod=a->produced,off=a->offset;
     const pv_sample *s=sample_of(p,a);
     uint32_t total=(s->samples-s->cached)*2u;
-    if(a->generation!=chosen_gen)return 0;
-    if(prod>=total)return 0;
-    uint32_t n=512u-(off&511u),at=prod&(PV_PAGE-1u),free=PV_PAGE-(prod-cons);
-    if(n>PV_PAGE-at)n=PV_PAGE-at;
-    if(n>free)n=free;
-    if(n>total-prod)n=total-prod;
-    if(!n)return 0;
-    if(mf_read_at(&a->file,off,a->ring+at,n))return -1;
+    if(a->generation!=chosen_gen||prod>=total)return 0;
+    unsigned slot=(prod/PV_SECTOR)&(PV_BLOCKS-1u);
+    if(a->blocks[slot]!=PV_NO_BLOCK)return 0;
+    uint32_t n=total-prod;if(n>PV_SECTOR)n=PV_SECTOR;
+    unsigned id=p->free_ids[--p->free_count];
+    a->blocks[slot]=(uint8_t)id;
+    if(mf_read_at(&a->file,off,block_ptr(p,id),n))return -1;
     a->offset=off+n;BARRIER();a->produced=prod+n;return (int)n;
 }
-static int peek(const pv_voice *a,const pv_sample *s,uint32_t i,int16_t *out){
-    if(i<s->cached){*out=pcm(s->attack+2u*i);return 1;}
+static const uint8_t *span(const pv_player *p,const pv_voice *a,const pv_sample *s,uint32_t i,uint32_t *count){
+    if(i<s->cached){*count=s->cached-i;return s->attack+2u*i;}
     uint32_t off=2u*(i-s->cached);
     if(a->epoch!=a->generation||off<a->consumed||off+2u>a->produced)return 0;
-    BARRIER();*out=pcm(a->ring+(off&(PV_PAGE-1u)));return 1;
+    unsigned id=a->blocks[(off/PV_SECTOR)&(PV_BLOCKS-1u)];
+    if(id==PV_NO_BLOCK)return 0;
+    uint32_t n=PV_SECTOR-(off&(PV_SECTOR-1u));
+    if(n>a->produced-off)n=a->produced-off;
+    *count=n/2u;BARRIER();return block_ptr(p,id)+(off&(PV_SECTOR-1u));
+}
+typedef struct {const uint8_t *ptr;uint32_t first,end;} pv_cursor;
+static inline int peek(const pv_player *p,const pv_voice *a,const pv_sample *s,
+                       pv_cursor *c,uint32_t i,int16_t *out){
+    if(i<c->first||i>=c->end){
+        uint32_t n;const uint8_t *q=span(p,a,s,i,&n);
+        if(!q)return 0;
+        c->ptr=q;c->first=i;c->end=i+n;
+    }
+    *out=pcm(c->ptr+2u*(i-c->first));return 1;
 }
 void pv_render(pv_player *p,int16_t *out,int32_t *mix,uint32_t frames){
     if(!p){for(uint32_t j=0;j<2u*frames;j++)out[j]=0;return;}
@@ -135,22 +181,36 @@ void pv_render(pv_player *p,int16_t *out,int32_t *mix,uint32_t frames){
         pv_voice *a=&p->voice[i];if(!a->active)continue;
         count++;const pv_sample *s=sample_of(p,a);pv_track *t=&p->track[a->track];
         uint32_t pos=a->pos,frac=a->frac;
-        for(uint32_t j=0;j<frames;j++){
-            if(pos>=s->samples){a->active=0;break;}
+        /* Original 44.1 kHz pitch: mix contiguous PCM spans instead of
+           performing per-frame cache lookups and phase calculations. */
+        if(a->step==65536u&&!frac){
+            uint32_t j=0;
+            while(j<frames&&pos<s->samples){
+                uint32_t n;const uint8_t *q=span(p,a,s,pos,&n);
+                if(!q){t->underruns+=frames-j;break;}
+                if(n>frames-j)n=frames-j;
+                for(uint32_t k=0;k<n;k++)mix[j+k]+=pcm(q+2u*k);
+                pos+=n;j+=n;
+            }
+        }else{
+          pv_cursor cursor={0};
+          for(uint32_t j=0;j<frames;j++){
+            if(pos>=s->samples)break;
             int16_t x,y;
-            if(!peek(a,s,pos,&x)){t->underruns++;continue;}
+            if(!peek(p,a,s,&cursor,pos,&x)){t->underruns+=frames-j;break;}
             int32_t val=x;
             if(frac&&pos+1u<s->samples){
-                if(!peek(a,s,pos+1u,&y)){t->underruns++;continue;}
+                if(!peek(p,a,s,&cursor,pos+1u,&y)){t->underruns+=frames-j;break;}
                 val+=((int32_t)y-x)*(int32_t)(frac>>1)/32768;
             }
             mix[j]+=val;
             uint32_t f=frac+a->step;pos+=f>>16;frac=f&65535u;
-            if(pos>=s->cached&&a->epoch==a->generation){
-                uint32_t c=((pos>s->samples?s->samples:pos)-s->cached)*2u;
-                if(c>a->produced)c=a->produced;
-                a->consumed=c;
-            }
+          }
+        }
+        if(pos>=s->cached&&a->epoch==a->generation){
+            uint32_t c=((pos>s->samples?s->samples:pos)-s->cached)*2u;
+            if(c>a->produced)c=a->produced;
+            a->consumed=c;
         }
         a->pos=pos;a->frac=frac;
         if(pos>=s->samples)a->active=0;
