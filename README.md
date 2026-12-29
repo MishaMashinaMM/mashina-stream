@@ -2,7 +2,7 @@
 
 Standalone research firmware for streaming WAV audio directly from USB mass storage on the M-VAVE FM1.
 
-**Current status:** native-tested FAT32/WAV streaming engine and standalone FM1 hardware integration. Target cross-build/link audit pending. Not yet an installable FM1 firmware.
+**Current status:** native-tested FAT32/WAV streaming engine and standalone FM1 hardware integration. Target cross-compilation and link audit passed. First app-only FWSC candidate gated by package and independent installer simulations in CI. Physical playback not yet verified.
 
 First target: read-only USB WAV player with file selection, PLAY/STOP, loop, volume and passive buffer/USB latency measurements. The initial loop reopens and prefills the file, so it is not gapless. Later: concurrent tracks, triggered samples, pitch changes and attack caching.
 
@@ -16,7 +16,9 @@ Connect a FAT32 stick via powered USB OTG (not the PC cable). Put mono 16-bit PC
 
 ### Target build (developer only)
 
-`make target TOOLCHAIN=/path/to/pi32v2` cross-compiles and audits the XIP image with a 128 KiB size ceiling and 96 KiB RAM region. GitHub's STREAM FM1 target link audit uses the pinned pi32v2 LLVM toolchain and publishes only linker evidence. Do not flash the raw image directly.
+`make target TOOLCHAIN=/path/to/pi32v2` cross-compiles and audits the XIP image with a 128 KiB size ceiling and 96 KiB RAM region. GitHub's STREAM FM1 target and FWSC audit uses the pinned pi32v2 LLVM toolchain, verified SDK files and pinned MASHINA LOADER planner. Only after the target layout, exact package payload and full-flash simulations pass is an artifact named MASHINA-STREAM-v0.1 uploaded. Do not flash the raw image directly.
+
+**Installation:** use MASHINA LOADER only (no embedded OTA). Back up existing performance data and use the loader's dry-run and same-unit backup match. Follow [first hardware test instructions](docs/FIRST-TEST.md).
 
 ### Native checks
 

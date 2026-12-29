@@ -6,3 +6,4 @@ All reused files retain GPL-3.0-only notices and existing attribution to Leo Kur
 - PHREAK transport upstream source: https://github.com/dagnazty/phreak-fm1/blob/a5b32b3c1ed9b4618fc6dfc0089ddec3646a615d/firmware/src/usbstick.c.
 
 No vendor libraries, synth engines, sequencer, BLE, USB device stack, installer or flash writer are included. The transport enforces a SCSI read-only allowlist.
+- Package writer: adapted from MATRIX/Felucca's `tools/fm1pkg_make.py` (GPL-3.0-only, Leo Kuroshita); removed OTA member and normal updater path. SDK binary files are unmodified Apache-2.0 files verified at packaging; see docs/FIRST-TEST.md.
