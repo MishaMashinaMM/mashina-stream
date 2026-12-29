@@ -21,8 +21,8 @@ jobs:
             /tmp/mashina-stream-tests
             cc -std=c11 $flags -Wall -Wextra -Werror -Icore core/*.c tests/test_player.c -o /tmp/mashina-player-tests
             /tmp/mashina-player-tests
-            cc -std=c11 $flags -Wall -Wextra -Werror -Icore core/*.c tests/test_dual.c -o /tmp/mashina-dual-tests
-            /tmp/mashina-dual-tests
+            cc -std=c11 $flags -Wall -Wextra -Werror -Icore core/*.c tests/test_multi.c -o /tmp/mashina-multi-tests
+            /tmp/mashina-multi-tests
             cc -std=c11 $flags -Wall -Wextra -Werror -Ifirmware tests/test_encoder.c -o /tmp/stream-encoder-tests
             /tmp/stream-encoder-tests
           done

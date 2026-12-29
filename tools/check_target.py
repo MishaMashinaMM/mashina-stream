@@ -35,7 +35,7 @@ def check(blob, raw):
         need(not (flags & 4) or name == '.text', f'non-XIP executable {name}')
         alloc[name] = (addr,size)
     need('.text' in alloc and alloc['.text'][0] == XIP[0], 'no XIP text')
-    need('.bss' in alloc and alloc['.bss'][1] >= 32768, 'missing dual streaming buffers')
+    need('.bss' in alloc and alloc['.bss'][1] >= 49152, 'missing six streaming buffers')
     if '.data' in alloc:
         need(alloc['.data'][0]+alloc['.data'][1] <= alloc['.bss'][0], 'data and BSS overlap')
     end = XIP[0]

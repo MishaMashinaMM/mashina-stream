@@ -1,4 +1,4 @@
-# MASHINA STREAM v0.3 — first hardware test
+# MASHINA STREAM v0.4 — first hardware test
 
 **Experimental candidate.** Install only with the latest MASHINA LOADER on one
 previously tested old-flash-chip FM1. No OTA updater is embedded; do not use
@@ -10,25 +10,26 @@ simulation, but new-chip physical installation has not been verified here.
    Keep a known-good recovery FWSC available. Use the loader's ordinary
    verify/dry-run and same-device backup match workflow. Cancel on a mismatch or
    compatibility error. Do not disconnect power during installation.
-2. Prepare a FAT32 stick with at least two **different** mono signed PCM16
-   WAV files at 44100 Hz (e.g. A.WAV/B.WAV), preferably 2–5 minutes long.
-   Put them in its root; also test mixed 11.025/22.05/44.1 kHz rates later.
-   Stereo, compressed and float files are not supported.
-3. Connect the stick via a known-working powered USB OTG adapter (not PC).
-   Press PLAY to mount. First two WAVs are selected as A and B. While stopped,
-   press both OCT buttons together to select A or B; OCT-/OCT+ browse that
-   slot. B can be turned OFF by OCT- from the first file; OCT+ re-enables B.
-   Press PLAY to start simultaneously from the beginning. A is heard left,
-   B right (headphones recommended); A alone is centered. PLAY stops both.
-   Both OCT keys during playback toggle pair looping; shorter files remain
-   silent after EOF until the longer ends, then both restart if loop enabled.
-   SELECT is master volume, not required for this dual-stream test.
-4. Play two 44100 Hz files for a few minutes. Listen for dropout on either
-   side and report A/B UNDER (underrun frames, should be 0), both MIN values
-   (minimum buffered bytes before final refill), DMA LATE (should be 0) and
-   MAX USB READ (microseconds). Repeat with mixed source rates if desired.
-   If one file ends first, the other must continue normally. Pair loop is not
-   gapless. No separate v0.2 knob regression required.
+2. Prepare a FAT32 stick with six **different** mono signed PCM16 WAV
+   files, preferably 2–5 minutes long, in its root. Start with six files at
+   22050 Hz; then try six at 44100 Hz (separate sets of files or sticks).
+   Mixed rates (11025/22050/44100 Hz) are also supported. Stereo, compressed
+   and float files are not supported.
+3. Connect via known-working powered USB OTG. Press PLAY to mount; the
+   first six WAVs are selected as A–F. Both OCT buttons while stopped cycle
+   the selected slot; OCT-/OCT+ browse it. For B–F, OCT- from the first file
+   turns that slot OFF; OCT+ re-enables it. A is mandatory.
+   PLAY starts all selected files together and stops all on the next press.
+   External audio: A/C/E left, B/D/F right (each side averaged; A alone
+   centered). Use headphones or external audio, not the built-in speaker.
+   Both OCT keys during playback toggle group looping. SELECT controls master
+   volume. Files that end early remain silent; group looping is not gapless.
+4. Play each six-file set for a few minutes. Report audible dropouts, U
+   (underrun frames, per slot), M (minimum buffered bytes, per slot), DMA LATE,
+   USB MAX (microseconds), and ISR (max audio ISR microseconds). Counters
+   remain visible after STOP; during playback rows refresh only with sufficient
+   buffer headroom. Six 44100 Hz files require 529200 bytes/s of PCM alone;
+   hardware success is not assumed. A 128-frame DMA half lasts about 2901 us.
 5. Unplug the stick while playing; the player should stop with a read error.
    Reconnect, then PLAY to mount. No artificial reboot is required.
 6. To return to the bootloader, hold both OCT keys at boot. Use your established
