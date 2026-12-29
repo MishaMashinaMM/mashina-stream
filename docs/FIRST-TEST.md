@@ -1,4 +1,4 @@
-# MASHINA STREAM v0.1 — first hardware test
+# MASHINA STREAM v0.2 — first hardware test
 
 **Experimental candidate.** Install only with the latest MASHINA LOADER on one
 previously tested old-flash-chip FM1. No OTA updater is embedded; do not use
@@ -22,6 +22,10 @@ simulation, but new-chip physical installation has not been verified here.
    UNDERRUN FRAMES and DMA LATE should remain zero, MAX USB READ is in
    microseconds, MIN LIVE BUFFER is bytes (before the final refill). Listen for
    dropouts. Note sample rate and USB stick used. Test STOP, restart and loop.
+   For v0.2, turn SELECT slowly and quickly in both directions during playback
+   and while stopped; clockwise should increase, counter-clockwise decrease
+   in 5% steps, with 0% mute and 100% maximum. Repeat the underrun/DMA check
+   while turning SELECT.
 5. Unplug the stick while playing; the player should stop with a read error.
    Reconnect, then PLAY to mount. No artificial reboot is required.
 6. To return to the bootloader, hold both OCT keys at boot. Use your established

@@ -15,9 +15,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Streaming and integrated FAT/WAV player tests
         run: |
+          set -e
           for flags in "-O2" "-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"; do
             cc -std=c11 $flags -Wall -Wextra -Werror -Icore core/stream.c core/wav.c tests/test_stream.c -o /tmp/mashina-stream-tests
             /tmp/mashina-stream-tests
             cc -std=c11 $flags -Wall -Wextra -Werror -Icore core/*.c tests/test_player.c -o /tmp/mashina-player-tests
             /tmp/mashina-player-tests
+            cc -std=c11 $flags -Wall -Wextra -Werror -Ifirmware tests/test_encoder.c -o /tmp/stream-encoder-tests
+            /tmp/stream-encoder-tests
           done

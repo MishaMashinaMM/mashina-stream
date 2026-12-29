@@ -6,11 +6,13 @@
 #include "fm1_irq.h"
 #include "fm1_guard.h"
 #include "fm1_audio.h"
+#include "fm1_timer.h"
 #include "fm1_usb.h"
 #include "fm1_lcd_hw.h"
 #include "lcd.c"
 #include "text.h"
 #include "keys.h"
+#include "encoder.h"
 #include "player.h"
 
 #define RING_BYTES 16384u
@@ -37,10 +39,12 @@ static int16_t pcm[HALF_WORDS];
 static volatile uint32_t render_gate, gain=64, audio_late, audio_max_ticks;
 static volatile uint32_t live_min;
 static uint32_t last_half=2;
-static unsigned mounted, have_file, loop_on, index, volume_percent=50, playing, buffering;
+static unsigned mounted, have_file, loop_on, index, playing, buffering;
+static volatile unsigned volume_percent=50, panel_raw;
+static unsigned ui_volume=101;
+static stream_encoder select_encoder;
 static unsigned dirty=1, pending_stop, play_events, oct_events, oct_pending;
-static unsigned raw_prev, stable, enc_prev, enc_ready, enc_rest;
-static int enc_acc;
+static unsigned raw_prev, stable;
 static uint32_t scan_at, stop_at, oct_at, screen_at, media_at;
 static const char *status="CONNECT FAT32 USB";
 static volatile uint32_t boot_pending __attribute__((section(".noinit")));
@@ -80,24 +84,25 @@ void fm1_alnk0_irq(void){
     if(elapsed>audio_max_ticks)audio_max_ticks=elapsed;
     if(fm1_audio_free_half()!=half)audio_late++;
 }
+/* TIMER5 alone owns the panel shift register after startup. Its priority
+ * is below ALNK0 and it never touches USB, LCD or streaming state. */
+extern void isr_timer5(void);
+void fm1_panel_irq(void){
+    fm1_timer5_ack();
+    unsigned enc;
+    panel_raw=keys_scan(&enc);
+    int steps=stream_encoder_sample(&select_encoder,enc);
+    if(steps){
+        unsigned next=stream_volume_step(volume_percent,steps);
+        volume_percent=next;
+        gain=next*128u/100u;
+    }
+}
 static void key_service(void){
     uint32_t now=fm1_ticks();
     if(now-scan_at<5u*TICKS_MS)return;
     scan_at=now;
-    unsigned enc,raw=keys_scan(&enc);
-    if(!enc_ready){enc_prev=enc_rest=enc;enc_ready=1;}
-    static const int8_t quad[16]={0,-1,1,0,1,0,0,-1,-1,0,0,1,0,1,-1,0};
-    if(enc!=enc_prev){
-        int d=quad[(enc_prev<<2)|enc];
-        if(!d)enc_acc=0;else enc_acc+=d;
-        enc_prev=enc;
-        if(enc==enc_rest){
-            if(enc_acc>=3&&volume_percent<100){volume_percent+=5;dirty=1;}
-            if(enc_acc<=-3&&volume_percent>0){volume_percent-=5;dirty=1;}
-            gain=volume_percent*128u/100u;
-            enc_acc=0;
-        }
-    }
+    unsigned raw=panel_raw;
     if(raw==raw_prev&&raw!=stable){
         unsigned press=raw&~stable;
         stable=raw;
@@ -202,12 +207,17 @@ static void ui_static(void){
     textline(211,"BOTH OCT: LOOP  SELECT: VOL",WHITE,1);
     textline(225,"HOLD BOTH OCT AT BOOT: UPDATE",BLUE,1);
 }
+static void ui_volume_line(void){
+    char s[40];unsigned i=0;
+    unsigned shown_volume=volume_percent;
+    ui_volume=shown_volume;
+    str_add(s,&i,"VOL ");num_add(s,&i,shown_volume);str_add(s,&i,"%     LOOP ");str_add(s,&i,loop_on?"ON":"OFF");
+    textline(91,s,WHITE,1);
+}
 static void ui_draw(void){
     textline(60,have_file?selected.name:"NO FILE",WHITE,2);
     textline(76,status,playing?GREEN:WHITE,1);
-    char s[40];unsigned i=0;
-    str_add(s,&i,"VOL ");num_add(s,&i,volume_percent);str_add(s,&i,"%     LOOP ");str_add(s,&i,loop_on?"ON":"OFF");
-    textline(91,s,WHITE,1);
+    ui_volume_line();
     uint32_t fill=(playing||buffering)?ms_buffered(&player.stream):0;
     lcd_fill(0,105,240,5,0x2104);
     if(fill)lcd_fill(0,105,(fill*240u)/RING_BYTES,5,GREEN);
@@ -233,8 +243,11 @@ void fm1_cstart(void){
     fm1_guard_enable(FM1_GUARD_STACK|FM1_GUARD_WRITE|FM1_GUARD_BUS|FM1_GUARD_PC);
     fm1_usb_host_off();lcd_init();key_init();
     unsigned enc;
-    if((keys_scan(&enc)&BOTH)==BOTH){boot_pending=0;fm1_enter_uboot();}
+    panel_raw=keys_scan(&enc);
+    if((panel_raw&BOTH)==BOTH){boot_pending=0;fm1_enter_uboot();}
+    (void)stream_encoder_sample(&select_encoder,enc);
     fm1_audio_init(abuf,HALF_WORDS,isr_alnk0,3);
+    fm1_timer5_start(isr_timer5,1);
     fm1_guard_lock_top();fm1_irq_enable_all();
     ui_static();ui_draw();
     boot_pending=0;
@@ -278,10 +291,13 @@ void fm1_cstart(void){
         }
         /* Only slow UI refresh when the ring has enough headroom, or the
            final bytes are already buffered. Never redraw on every refill. */
-        if((dirty||now-screen_at>=250u*TICKS_MS)&&
-           (!playing||ms_buffered(&player.stream)>=RING_BYTES/2u||
-            player.stream.produced==player.stream.total_bytes)){
-            dirty=0;screen_at=now;ui_draw();
+        if(!playing||ms_buffered(&player.stream)>=RING_BYTES/2u||
+           player.stream.produced==player.stream.total_bytes){
+            if(dirty||now-screen_at>=250u*TICKS_MS){
+                dirty=0;screen_at=now;ui_draw();
+            }else if(volume_percent!=ui_volume){
+                ui_volume_line();
+            }
         }
         if(!playing&&!buffering)fm1_delay_ms(1);
     }

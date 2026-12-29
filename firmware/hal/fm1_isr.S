@@ -17,3 +17,5 @@
 	.endm
 
 	FM1_ISR isr_alnk0, fm1_alnk0_irq
+
+	FM1_ISR isr_timer5, fm1_panel_irq

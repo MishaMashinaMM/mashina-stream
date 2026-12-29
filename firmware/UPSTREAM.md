@@ -7,3 +7,4 @@ All reused files retain GPL-3.0-only notices and existing attribution to Leo Kur
 
 No vendor libraries, synth engines, sequencer, BLE, USB device stack, installer or flash writer are included. The transport enforces a SCSI read-only allowlist.
 - Package writer: adapted from MATRIX/Felucca's `tools/fm1pkg_make.py` (GPL-3.0-only, Leo Kuroshita); removed OTA member and normal updater path. SDK binary files are unmodified Apache-2.0 files verified at packaging; see docs/FIRST-TEST.md.
+- v0.2 panel scan cadence and direction: MATRIX `firmware/hal/fm1_timer.h` adapted for 1 kHz and `fm1_input.h` quadrature/detent logic (same GPL-3.0-only attribution). No full synth panel driver copied.
