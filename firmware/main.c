@@ -13,9 +13,10 @@
 #include "text.h"
 #include "keys.h"
 #include "encoder.h"
-#include "multi.h"
+#include "trigger.h"
+#include "midi.h"
+#include "fm1_uart.h"
 
-#define RING_BYTES 8192u
 #define HALF_FRAMES 128u
 #define HALF_WORDS (HALF_FRAMES*2u)
 #define OUTPUT_RATE 44100u /* nominal; physical DAC ~44117.65 Hz (24 MHz / 544) */
@@ -29,22 +30,32 @@
 #define GREEN 0x07e0u
 #define RED 0xf800u
 
-static mf_volume vol[MD_LANES];
-static mf_dir dir[MD_LANES];
-static mf_entry selected[MD_LANES];
-static md_player player;
-static uint8_t ring[MD_LANES][RING_BYTES] __attribute__((aligned(4)));
+static mf_volume vol[TV_LANES];
+static mf_dir dir[TV_LANES];
+static mf_entry selected[TV_LANES];
+static tv_player player;
+static uint8_t ring[TV_LANES][TV_RING] __attribute__((aligned(4)));
+static uint8_t attack[TV_LANES][TV_ATTACK] __attribute__((aligned(4)));
 static int32_t abuf[2u*HALF_WORDS] __attribute__((aligned(4)));
 static int16_t pcm[HALF_WORDS], pcm_b[HALF_WORDS];
-static int32_t mix[HALF_WORDS];
+static int32_t mix[HALF_FRAMES];
 static volatile uint32_t render_gate, gain=64, audio_late, audio_max_ticks;
-static volatile uint32_t live_min[MD_LANES];
+#define MIDI_RING 128u
+#define MIDI_QUEUE 64u
+static volatile uint8_t uart_ring[MIDI_RING] __attribute__((aligned(16)));
+static uint32_t uart_rd;
+static stream_midi midi_parser;
+static uint8_t midi_events[MIDI_QUEUE];
+static volatile uint32_t midi_wr,midi_rd,midi_drops;
+static uint32_t midi_seen_drops;
+static volatile unsigned gate_mode;
+
 static uint32_t last_half=2;
-static unsigned mounted, have_mask, loop_on, index[MD_LANES], active_slot, playing, buffering;
+static unsigned mounted, have_mask, index[TV_LANES], active_slot, playing, buffering;
 static volatile unsigned volume_percent=50, panel_raw;
 static unsigned ui_row_next, ui_valid;
-static char ui_cache[9][40];
-static uint16_t ui_colors[9];
+static char ui_cache[10][40];
+static uint16_t ui_colors[10];
 static stream_encoder select_encoder;
 static unsigned dirty=1, pending_stop, play_events, oct_events, oct_pending;
 static unsigned raw_prev, stable;
@@ -56,12 +67,45 @@ static volatile uint32_t boot_pending __attribute__((section(".noinit")));
 static void close_gate(void){
     render_gate=0;
     __asm__ volatile("" ::: "memory");
-    md_stop(&player);
+    tv_stop(&player);
 }
-static void open_gate(void){
-    md_start(&player);
+static void midi_poll(void){
+    uint32_t n=fm1_uart1_rx_take();
+    if(n>MIDI_RING){
+        uart_rd=(uart_rd+n)&(MIDI_RING-1u);
+        memset(&midi_parser,0,sizeof midi_parser);
+        midi_drops+=n;return;
+    }
+    while(n--){
+        unsigned e=midi_byte(&midi_parser,uart_ring[uart_rd]);
+        uart_rd=(uart_rd+1u)&(MIDI_RING-1u);
+        if(e&&render_gate){
+            uint32_t w=midi_wr;
+            if(w-midi_rd>=MIDI_QUEUE)midi_drops++;
+            else{
+                midi_events[w&(MIDI_QUEUE-1u)]=(uint8_t)e;
+                __asm__ volatile("" ::: "memory");midi_wr=w+1u;
+            }
+        }
+    }
+}
+static void midi_dispatch(unsigned gated){
+    uint32_t w=midi_wr,r=midi_rd;
+    if(midi_seen_drops!=midi_drops){
+        midi_seen_drops=midi_drops;midi_rd=w;
+        if(gated)tv_stop(&player);
+        return;
+    }
     __asm__ volatile("" ::: "memory");
-    render_gate=1;
+    while(r!=w){
+        unsigned e=midi_events[r&(MIDI_QUEUE-1u)];
+        if(gated)tv_event(&player,e,gate_mode);
+        r++;
+    }
+    __asm__ volatile("" ::: "memory");midi_rd=r;
+}
+static unsigned active_count(void){
+    unsigned n=0;for(unsigned j=0;j<TV_LANES;j++)n+=!!player.voice[j].active;return n;
 }
 extern void isr_alnk0(void);
 void fm1_alnk0_irq(void){
@@ -74,27 +118,22 @@ void fm1_alnk0_irq(void){
     last_half=half;
     uint32_t gated=render_gate;
     __asm__ volatile("" ::: "memory");
-    md_render(gated?&player:0,pcm,pcm_b,mix,HALF_FRAMES);
+    midi_dispatch(gated);
+    tv_render(gated?&player:0,pcm,pcm_b,mix,HALF_FRAMES);
     /* Same 24-bit codec word scale as MATRIX: at full gain, -6 dBFS. */
     int32_t *out=abuf+half*HALF_WORDS;
     uint32_t g=gain;
     for(unsigned i=0;i<HALF_WORDS;i++)out[i]=(int32_t)pcm[i]*(int32_t)g;
-    if(gated)for(unsigned i=0;i<MD_LANES;i++){
-        ms_stream *s=&player.lane[i].stream;
-        if((player.mask&(1u<<i))&&s->produced<s->total_bytes){
-            uint32_t fill=ms_buffered(s);
-            if(fill<live_min[i])live_min[i]=fill;
-        }
-    }
     uint32_t elapsed=fm1_ticks()-t;
     if(elapsed>audio_max_ticks)audio_max_ticks=elapsed;
     if(fm1_audio_free_half()!=half)audio_late++;
 }
 /* TIMER5 alone owns the panel shift register after startup. Its priority
- * is below ALNK0 and it never touches USB, LCD or streaming state. */
+ * is below ALNK0; MIDI UART polling only publishes events. No USB/LCD. */
 extern void isr_timer5(void);
 void fm1_panel_irq(void){
     fm1_timer5_ack();
+    midi_poll();
     unsigned enc;
     panel_raw=keys_scan(&enc);
     int steps=stream_encoder_sample(&select_encoder,enc);
@@ -122,7 +161,7 @@ static void key_service(void){
         }
     }
     raw_prev=raw;
-    /* Short chord window: either OCT on its own browses, both toggle loop. */
+    /* Short chord window: either OCT on its own browses, both switch mode/slot. */
     if(oct_pending&&now-oct_at>=45u*TICKS_MS){oct_events=oct_pending;oct_pending=0;}
 }
 /* The transfer may be stalled. STOP mutes immediately; allow a short grace
@@ -154,7 +193,7 @@ static void mount_usb(void){
        independent; transport remains serialized on the one USB controller. */
     mounted=1;
     mf_dir cursor;mf_root(&vol[0],&cursor);
-    for(unsigned i=0;i<MD_LANES;i++){
+    for(unsigned i=0;i<TV_LANES;i++){
         index[i]=0;
         int rc=mf_next_wav(&cursor,&selected[i]);
         if(rc<0){disconnect("DIRECTORY ERROR");return;}
@@ -167,7 +206,7 @@ static void mount_usb(void){
     status=have_mask?"READY":"NO WAV IN USB ROOT";dirty=1;
 }
 static void browse(int direction){
-    if(!mounted||!(have_mask&MD_A)||playing||buffering)return;
+    if(!mounted||playing||buffering)return;
     unsigned i=active_slot,bit=1u<<i;
     mf_entry e;mf_dir candidate=dir[i];int rc;
     if(!(have_mask&bit)){
@@ -179,7 +218,7 @@ static void browse(int direction){
         if(rc==1){dir[i]=candidate;selected[i]=e;index[i]++;}
     }else{
         if(!index[i]){
-            if(i){have_mask&=~bit;player.mask&=~bit;mf_root(&vol[i],&dir[i]);status="TRACK OFF";dirty=1;}
+            have_mask&=~bit;player.mask&=~bit;mf_root(&vol[i],&dir[i]);status="TRACK OFF";dirty=1;
             return;
         }
         mf_root(&vol[i],&candidate);rc=0;
@@ -192,33 +231,26 @@ static void browse(int direction){
 }
 static void begin_play(void){
     close_gate();
-    if(!mounted||!(have_mask&MD_A))return;
-    buffering=1;status="BUFFERING";probe_status(status);
-    for(unsigned i=0;i<MD_LANES;i++){
+    if(!mounted||!have_mask)return;
+    buffering=1;status="CACHING ATTACKS";probe_status(status);
+    memset(&player,0,sizeof player);
+    for(unsigned i=0;i<TV_LANES;i++){
         vol[i].max_read_ticks=0;vol[i].reads=0;vol[i].errors=0;
+        if(!(have_mask&(1u<<i)))continue;
+        if(tv_prepare(&player,i,&vol[i],&selected[i],ring[i],attack[i])){
+            buffering=0;
+            if(vol[i].errors||sie_fault){disconnect(pending_stop?"STOPPED - REMOUNT USB":"USB READ ERROR");return;}
+            active_slot=i;status="UNSUPPORTED WAV";pending_stop=0;dirty=1;return;
+        }
+        if(pending_stop){buffering=0;pending_stop=0;status="STOPPED";dirty=1;return;}
     }
-    uint8_t *rings[MD_LANES];
-    for(unsigned i=0;i<MD_LANES;i++)rings[i]=ring[i];
-    unsigned failed=md_prepare(&player,vol,selected,have_mask,rings,RING_BYTES,OUTPUT_RATE);
-    if(failed){
-        buffering=0;
-        unsigned errors=sie_fault;
-        for(unsigned i=0;i<MD_LANES;i++)errors|=vol[i].errors;
-        if(errors){disconnect("USB READ ERROR");return;}
-        active_slot=failed-1;status=pending_stop?"STOPPED":"UNSUPPORTED WAV";
-        pending_stop=0;dirty=1;return;
-    }
-    dirty=1;
-}
-static void finish_buffering(void){
     buffering=0;
-    /* The audio ISR is still serving silence while the file is opened.
-       Publish new state only after the prefill finishes. */
+    /* Publish cached attacks and clear run counters atomically. */
     uint32_t ie=fm1_icfg();fm1_irq_off();
-    audio_late=0;audio_max_ticks=0;
-    for(unsigned i=0;i<MD_LANES;i++)live_min[i]=(player.mask&(1u<<i))?ms_buffered(&player.lane[i].stream):0;
+    audio_late=0;audio_max_ticks=0;midi_drops=0;midi_seen_drops=0;midi_rd=midi_wr;
+    __asm__ volatile("" ::: "memory");render_gate=1;
     fm1_icfg_set(ie);fm1_irq_on();
-    open_gate();playing=1;pending_stop=0;status="PLAYING";ui_row_next=0;dirty=1;
+    playing=1;pending_stop=0;status="MIDI ARMED";ui_row_next=0;dirty=1;
 }
 static void stop_play(const char *why){
     close_gate();playing=0;buffering=0;pending_stop=0;status=why;dirty=1;
@@ -233,45 +265,44 @@ static void num_add(char *s,unsigned *i,uint32_t n){
 static void ui_static(void){
     textline(8,"MASHINA STREAM",BLUE,2);
     lcd_fill(0,31,240,1,BLUE);lcd_sync();
-    textline(183,"PLAY: MOUNT / PLAY / STOP",WHITE,1);
+    textline(183,"PLAY: MOUNT / ARM / STOP",WHITE,1);
     textline(198,"OCT-/+: FILE  BOTH: NEXT TRACK",WHITE,1);
-    textline(211,"PLAYING+BOTH OCT: LOOP  SEL:VOL",WHITE,1);
+    textline(211,"ARMED+BOTH OCT: MODE  SEL:VOL",WHITE,1);
     textline(225,"HOLD BOTH OCT AT BOOT: UPDATE",BLUE,1);
 }
 static void ui_row(unsigned row){
     char s[40]={0};unsigned i=0,y;uint16_t color=WHITE;
     if(row==0){
         y=42;str_add(s,&i,status);color=playing?GREEN:WHITE;
-        if(playing){unsigned n=0;for(unsigned j=0;j<MD_LANES;j++)if(player.mask&(1u<<j))n++;
-            str_add(s,&i,"  ");num_add(s,&i,n);str_add(s,&i," TRACKS");}
-    }else if(row<=MD_LANES){
+        if(playing){str_add(s,&i,"  VOICES:");num_add(s,&i,active_count());str_add(s,&i,"/6");}
+    }else if(row<=TV_LANES){
         unsigned lane=row-1,bit=1u<<lane;
         y=57+15u*lane;
         str_add(s,&i,active_slot==lane?"> ":"  ");
-        s[i++]=(char)('A'+lane);s[i++]= ':';s[i]=0;
-        str_add(s,&i,(have_mask&bit)?selected[lane].name:lane?"OFF":"NO FILE");
-        color=active_slot==lane?BLUE:WHITE;
+        num_add(s,&i,36u+lane);str_add(s,&i," " );
+        str_add(s,&i,(have_mask&bit)?selected[lane].name:"OFF");
+        color=player.voice[lane].active?GREEN:active_slot==lane?BLUE:WHITE;
         if(have_mask&bit){
             unsigned enabled=(player.mask&bit);
-            str_add(s,&i," U:");num_add(s,&i,enabled?player.lane[lane].stream.underruns:0);
-            str_add(s,&i," M:");num_add(s,&i,enabled?live_min[lane]:0);
+            str_add(s,&i," U:");num_add(s,&i,enabled?player.voice[lane].underruns:0);
+            str_add(s,&i," M:");num_add(s,&i,enabled&&player.voice[lane].triggers&&player.voice[lane].initial.total_bytes?player.voice[lane].min_buffered:0);
         }
     }else if(row==7){
         y=148;uint32_t max=0;
-        for(unsigned j=0;j<MD_LANES;j++)if(vol[j].max_read_ticks>max)max=vol[j].max_read_ticks;
+        for(unsigned j=0;j<TV_LANES;j++)if(vol[j].max_read_ticks>max)max=vol[j].max_read_ticks;
         str_add(s,&i,"USB MAX:");num_add(s,&i,max/FM1_TICKS_PER_US);
         str_add(s,&i,"US  DMA LATE:");num_add(s,&i,audio_late);
-    }else{
+    }else if(row==8){
         y=161;
-        str_add(s,&i,"VOL ");num_add(s,&i,volume_percent);str_add(s,&i,"% LOOP ");
-        str_add(s,&i,loop_on?"ON":"OFF");str_add(s,&i," ISR:");
+        str_add(s,&i,"VOL ");num_add(s,&i,volume_percent);str_add(s,&i,"% ");
+        str_add(s,&i,gate_mode?"GATE":"ONE SHOT");str_add(s,&i," ISR:");
         num_add(s,&i,audio_max_ticks/FM1_TICKS_PER_US);str_add(s,&i,"US");
-    }
+    }else{y=174;str_add(s,&i,"CH1 MIDI LOST:");num_add(s,&i,midi_drops);}
     if(!(ui_valid&(1u<<row))||ui_colors[row]!=color||memcmp(ui_cache[row],s,sizeof s)){
         textline(y,s,color,1);memcpy(ui_cache[row],s,sizeof s);ui_colors[row]=color;ui_valid|=1u<<row;
     }
 }
-static void ui_draw(void){for(unsigned row=0;row<9;row++)ui_row(row);}
+static void ui_draw(void){for(unsigned row=0;row<10;row++)ui_row(row);}
 static void fm1_fault(const fm1_crash_t *c){
     (void)c;fm1_audio_stop();fm1_usb_host_off();fm1_enter_uboot();
 }
@@ -291,6 +322,7 @@ void fm1_cstart(void){
     if((panel_raw&BOTH)==BOTH){boot_pending=0;fm1_enter_uboot();}
     (void)stream_encoder_sample(&select_encoder,enc);
     fm1_audio_init(abuf,HALF_WORDS,isr_alnk0,3);
+    fm1_uart1_midi_init(uart_ring,MIDI_RING);
     fm1_timer5_start(isr_timer5,1);
     fm1_guard_lock_top();fm1_irq_enable_all();
     ui_static();ui_draw();
@@ -300,43 +332,28 @@ void fm1_cstart(void){
         if(pending_stop&&(playing||buffering))stop_play("STOPPED");
         if(play_events){
             play_events=0;
-            if(!mounted)mount_usb();else if((have_mask&MD_A)&&!playing&&!buffering)begin_play();
+            if(!mounted)mount_usb();else if(have_mask&&!playing&&!buffering)begin_play();
         }
         if(oct_events){
             unsigned e=oct_events;oct_events=0;
-            if(e==BOTH){if(playing||buffering)loop_on^=1;else active_slot=(active_slot+1u)%MD_LANES;dirty=1;}
+            if(e==BOTH){if(playing||buffering)gate_mode^=1;else active_slot=(active_slot+1u)%TV_LANES;dirty=1;}
             else if(!playing&&!buffering)browse(e==NEXT?1:-1);
         }
-        if(buffering){
-            md_service(&player,1);
-            if(md_failed(&player))disconnect(pending_stop?"STOPPED - REMOUNT USB":"USB READ ERROR");
-            else if(pending_stop)stop_play("STOPPED");
-            else if(md_prefilled(&player))finish_buffering();
-        }
         if(playing){
-            if(md_finished(&player)){
-                stop_play("END OF FILE");
-                if(loop_on)begin_play();
-            }else if(md_failed(&player)){
-                disconnect("USB READ ERROR");
-            }else{
-                md_service(&player,0);
-                if(md_failed(&player)){
-                    disconnect(pending_stop?"STOPPED - REMOUNT USB":"USB READ ERROR");
-                }else if(pending_stop)stop_play("STOPPED");
-            }
+            if(tv_service(&player)<0)disconnect(pending_stop?"STOPPED - REMOUNT USB":"USB READ ERROR");
+            else if(pending_stop)stop_play("STOPPED");
         }
         uint32_t now=fm1_ticks();
-        /* Detect removed media while stopped, before accepting cached data. */
-        if(mounted&&!playing&&!buffering&&now-media_at>=100u*TICKS_MS){
+        /* Detect removed media when idle, before accepting cached data. */
+        if(mounted&&!buffering&&!active_count()&&now-media_at>=100u*TICKS_MS){
             media_at=now;
             if(!(sie_rd(US_DEVCTL)&0x40u)||sie_fault)disconnect("USB REMOVED");
         }
         /* During playback refresh at most one changed row, only with
            headroom on every live stream. Do not let LCD updates starve USB. */
         if(playing){
-            if(md_ui_headroom(&player)&&now-screen_at>=100u*TICKS_MS){
-                screen_at=now;ui_row(ui_row_next);ui_row_next=(ui_row_next+1u)%9u;
+            if(tv_headroom(&player)&&now-screen_at>=100u*TICKS_MS){
+                screen_at=now;ui_row(ui_row_next);ui_row_next=(ui_row_next+1u)%10u;
             }
         }else if(dirty||now-screen_at>=250u*TICKS_MS){
             dirty=0;screen_at=now;ui_draw();

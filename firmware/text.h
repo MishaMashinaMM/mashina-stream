@@ -23,18 +23,27 @@ static const uint8_t font[][7]={
  {17,2,4,8,16,17,0},{4,15,20,14,5,30,4}
 };
 static unsigned glyph(char c){if(c>='A'&&c<='Z')return (unsigned)(c-'A');if(c>='0'&&c<='9')return 26u+(unsigned)(c-'0');switch(c){case '-':return 36;case ':':return 37;case '.':return 38;case '/':return 39;case ' ':return 40;case '?':return 41;case '_':return 42;case '+':return 43;case '~':return 44;case '(':return 45;case ')':return 46;case '[':return 47;case ']':return 48;case '!':return 49;case '\'':return 50;case '&':return 51;case ',':return 52;case '=':return 53;case '#':return 54;case '@':return 55;case '%':return 56;case 36:return 57;default:return 41;}}
-static uint16_t rowpixels[240*16] __attribute__((aligned(4)));
+static uint16_t rowpixels[240*8] __attribute__((aligned(4)));
 static void textline_bg(unsigned y,const char *s,uint16_t color,uint16_t bg,unsigned scale){
     unsigned h=8u*scale;uint16_t swap=(uint16_t)((color>>8)|(color<<8));
-    lcd_sync();uint16_t bgswap=(uint16_t)((bg>>8)|(bg<<8));
-    if(!bg)memset(rowpixels,0,240u*h*2);
-    else for(unsigned i=0;i<240u*h;i++)rowpixels[i]=bgswap;
-    for(unsigned j=0;s[j]&&j<240u/(6u*scale);j++){
-        const uint8_t *g=font[glyph(s[j])];
-        for(unsigned r=0;r<7;r++)for(unsigned x=0;x<5;x++)if(g[r]&(16u>>x))
-            for(unsigned dy=0;dy<scale;dy++)for(unsigned dx=0;dx<scale;dx++)
-                rowpixels[(r*scale+dy)*240+j*6*scale+x*scale+dx]=swap;
+    uint16_t bgswap=(uint16_t)((bg>>8)|(bg<<8));
+    /* Draw eight rows at a time. Only the boot title uses scale 2; this
+       releases 3840 bytes of RAM without adding playback LCD transfers. */
+    for(unsigned band=0;band<h;band+=8u){
+        lcd_sync();
+        if(!bg)memset(rowpixels,0,sizeof rowpixels);
+        else for(unsigned i=0;i<240u*8u;i++)rowpixels[i]=bgswap;
+        for(unsigned j=0;s[j]&&j<240u/(6u*scale);j++){
+            const uint8_t *g=font[glyph(s[j])];
+            for(unsigned r=0;r<7;r++)for(unsigned x=0;x<5;x++)if(g[r]&(16u>>x))
+                for(unsigned dy=0;dy<scale;dy++)for(unsigned dx=0;dx<scale;dx++){
+                    unsigned yy=r*scale+dy;
+                    if(yy>=band&&yy<band+8u)
+                        rowpixels[(yy-band)*240+j*6*scale+x*scale+dx]=swap;
+                }
+        }
+        lcd_blit(0,y+band,240,8,rowpixels);lcd_sync();
     }
-    lcd_blit(0,y,240,h,rowpixels);lcd_sync();
+
 }
 static void textline(unsigned y,const char *s,uint16_t color,unsigned scale){textline_bg(y,s,color,0,scale);}
