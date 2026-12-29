@@ -1,0 +1,32 @@
+name: STREAM FM1 target link audit
+on:
+  push:
+    branches: [main]
+    paths: ['firmware/**', 'core/**', 'tools/**', 'Makefile', '.github/workflows/target.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  target:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up pinned pi32v2 LLVM compiler
+        id: toolchain
+        uses: jvitkauskas/pi32v2-isa/.github/actions/setup-pi32v2@66ac37bb2ae40e5dbbd5588a6a7c2d7baf829d7f
+        with:
+          version: pi32v2-23.1.7-2
+      - name: Cross-compile and audit memory layout
+        run: make target TOOLCHAIN="${{ steps.toolchain.outputs.path }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: STREAM-link-evidence
+          path: |
+            build/stream.map
+            build/stream.symbols.txt
+            build/stream-layout.txt
+          if-no-files-found: warn

@@ -2,13 +2,21 @@
 
 Standalone research firmware for streaming WAV audio directly from USB mass storage on the M-VAVE FM1.
 
-**Current status:** native-tested FAT32/WAV streaming engine. Not yet an installable FM1 firmware.
+**Current status:** native-tested FAT32/WAV streaming engine and standalone FM1 hardware integration. Target cross-build/link audit pending. Not yet an installable FM1 firmware.
 
-First target: read-only USB WAV player with file selection, PLAY/STOP, loop, volume and passive buffer/USB latency measurements. Later: concurrent tracks, triggered samples, pitch changes and attack caching.
+First target: read-only USB WAV player with file selection, PLAY/STOP, loop, volume and passive buffer/USB latency measurements. The initial loop reopens and prefills the file, so it is not gapless. Later: concurrent tracks, triggered samples, pitch changes and attack caching.
 
 The engine reads fragmented FAT32 files sector by sector, with separate FAT and data caches, and streams mono PCM16 WAV (11.025/22.05/44.1 kHz) through a fixed RAM buffer. Source files may be larger than RAM. The first browser uses root-directory 8.3 filenames. Native tests establish logic correctness, not USB timing or audio performance on the FM1.
 
 See [DEV_STATE.md](DEV_STATE.md) for current decisions and next steps and [AGENTS.md](AGENTS.md) for safety rules.
+
+### Planned FM1 controls
+
+Connect a FAT32 stick via powered USB OTG (not the PC cable). Put mono 16-bit PCM WAV files in its root. Press PLAY to mount, OCT-/OCT+ to browse while stopped, PLAY to play/stop, both OCT keys together to toggle loop, SELECT to change volume. Hold both OCT keys during boot to enter UBOOT. USB is read-only; no USB device-mode MIDI/audio in this first player.
+
+### Target build (developer only)
+
+`make target TOOLCHAIN=/path/to/pi32v2` cross-compiles and audits the XIP image with a 128 KiB size ceiling and 96 KiB RAM region. GitHub's STREAM FM1 target link audit uses the pinned pi32v2 LLVM toolchain and publishes only linker evidence. Do not flash the raw image directly.
 
 ### Native checks
 

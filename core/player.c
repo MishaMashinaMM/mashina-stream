@@ -6,12 +6,16 @@ static int read_pcm(void *ctx,uint8_t *dst,uint32_t bytes){
     p->offset+=bytes;
     return (int)bytes;
 }
-int mp_open(mp_player *p,mf_volume *v,const mf_entry *e,uint8_t *ring,uint32_t ring_bytes,uint32_t output_rate){
+int mp_prepare(mp_player *p,mf_volume *v,const mf_entry *e,uint8_t *ring,uint32_t ring_bytes,uint32_t output_rate){
     if(!p)return -1;
     ms_stop(&p->stream);
     if(mf_open(v,&p->file,e)||mw_parse(mf_read_at,&p->file,e->size,&p->wav))return -1;
     p->offset=p->wav.data_offset;
     if(ms_init(&p->stream,ring,ring_bytes,p->wav.sample_rate,output_rate,p->wav.data_bytes,read_pcm,p))return -1;
+    return 0;
+}
+int mp_open(mp_player *p,mf_volume *v,const mf_entry *e,uint8_t *ring,uint32_t ring_bytes,uint32_t output_rate){
+    if(mp_prepare(p,v,e,ring,ring_bytes,output_rate))return -1;
     while(mp_service(p)){}
     return p->stream.io_failed?-1:0;
 }
