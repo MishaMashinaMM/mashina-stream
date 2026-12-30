@@ -15,18 +15,29 @@
 #define PV_OFF 2u
 #define PV_PANIC 3u
 #define PV_EVENT(type,ch,note) (((type)<<11)|((ch)<<7)|(note))
+#define PV_MULTI_STREAM_PAGES 8u
+#define PV_MULTI_LIMIT ((PV_PAGES-PV_MULTI_STREAM_PAGES)*PV_PAGE)
+/* Compact immutable source directory. The attack offset lies within the
+   first 40 KiB (or first six pages for single-only operation). */
 typedef struct {
-    mf_file start;
-    uint32_t offset,rate,samples,cached;
-    const uint8_t *attack;
+    uint32_t cluster,size,data_offset,samples;
+    uint16_t attack_offset,cached,rate;
+    uint8_t note,pad;
 } pv_sample;
+typedef union {
+    uint8_t pages[PV_PAGES][PV_PAGE];
+    pv_sample records[PV_PAGES*PV_PAGE/sizeof(pv_sample)];
+} pv_memory;
 typedef struct {
     unsigned sample,root,channel;
+    uint32_t instrument;
+    uint16_t record,count,rate;
     volatile uint32_t underruns,min_buffered,triggers;
 } pv_track;
 typedef struct {
     mf_file file;
     mf_fat_cache fat;
+    const pv_sample *source;
     uint8_t blocks[PV_BLOCKS];
     uint32_t offset,released;
     volatile uint32_t produced,consumed,epoch,generation,active,pos;
@@ -37,16 +48,24 @@ typedef struct {
     pv_sample sample[PV_TRACKS];
     pv_track track[PV_TRACKS];
     pv_voice voice[PV_MAX_VOICES];
+    pv_memory *memory;
+    mf_volume *volume;
     uint8_t (*pool)[PV_PAGE];
     uint8_t free_ids[PV_MAX_SECTORS];
     unsigned free_count,sector_count;
-    unsigned mask,samples,capacity,next;
+    unsigned mask,samples,capacity,next,arena_used,multi_samples;
     uint32_t age;
-    volatile uint32_t steals,rejected;
+    volatile uint32_t steals,rejected,waits;
 } pv_player;
+/* Prepare singles first, then enumerate multi instruments, then cache
+   multi attacks and arm. All these operations are foreground only. */
 int pv_prepare(pv_player *p,unsigned track,mf_volume *v,const mf_entry *e,
-               uint8_t pages[PV_PAGES][PV_PAGE],unsigned root,unsigned channel);
-void pv_arm(pv_player *p,uint8_t pages[PV_PAGES][PV_PAGE]);
+               pv_memory *memory,unsigned root,unsigned channel);
+int pv_prepare_multi(pv_player *p,unsigned track,mf_volume *v,uint32_t instrument,
+                     pv_memory *memory,unsigned channel);
+int pv_cache_multi(pv_player *p);
+int pv_note_number(const char *name);
+void pv_arm(pv_player *p,pv_memory *memory);
 void pv_stop(pv_player *p);
 void pv_event(pv_player *p,unsigned e,unsigned gate);
 int pv_service(pv_player *p);
@@ -54,6 +73,5 @@ int pv_headroom(const pv_player *p);
 void pv_render(pv_player *p,int16_t *out,int32_t *mix,uint32_t frames);
 unsigned pv_active(const pv_player *p);
 unsigned pv_track_active(const pv_player *p,unsigned t);
-/* Source WAV sample rate, or zero for an unprepared track. */
 uint32_t pv_track_rate(const pv_player *p,unsigned t);
 #endif

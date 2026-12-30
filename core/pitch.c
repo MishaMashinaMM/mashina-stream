@@ -3,33 +3,124 @@
 #include <string.h>
 #define BARRIER() __asm__ volatile("" ::: "memory")
 static const uint32_t ratios[49]={16384u, 17358u, 18390u, 19484u, 20643u, 21870u, 23170u, 24548u, 26008u, 27554u, 29193u, 30929u, 32768u, 34716u, 36781u, 38968u, 41285u, 43740u, 46341u, 49097u, 52016u, 55109u, 58386u, 61858u, 65536u, 69433u, 73562u, 77936u, 82570u, 87480u, 92682u, 98193u, 104032u, 110218u, 116772u, 123715u, 131072u, 138866u, 147123u, 155872u, 165140u, 174960u, 185364u, 196386u, 208064u, 220436u, 233544u, 247431u, 262144u};
-static const pv_sample *sample_of(const pv_player *p,const pv_voice *a){return &p->sample[p->track[a->track].sample];}
+static const pv_sample *sample_of(const pv_player *p,const pv_voice *a){(void)p;return a->source;}
 static int16_t pcm(const uint8_t *p){return (int16_t)((uint16_t)p[0]|(uint16_t)p[1]<<8);}
+static uint32_t body_start(const pv_sample *s){return (s->data_offset+2u*s->cached)&~(PV_SECTOR-1u);}
+static uint32_t body_size(const pv_sample *s){return s->data_offset+2u*s->samples-body_start(s);}
+static uint8_t *arena(pv_player *p){return (uint8_t *)p->memory;}
+static int bind(pv_player *p,mf_volume *v,pv_memory *memory){
+    if(p->memory&&(p->memory!=memory||p->volume!=v))return -1;
+    p->memory=memory;p->volume=v;return 0;
+}
+static int read_source(pv_sample *s,mf_volume *v,const mf_entry *e){
+    mf_file f;mw_wav w;
+    if(mf_open(v,&f,e)||mw_parse(mf_read_at,&f,e->size,&w))return -1;
+    *s=(pv_sample){.cluster=e->cluster,.size=e->size,.data_offset=w.data_offset,
+                   .rate=(uint16_t)w.sample_rate,.samples=w.data_bytes/2u};return 0;
+}
+static int source_open(const pv_player *p,const pv_sample *s,mf_file *f){
+    mf_entry e={.cluster=s->cluster,.size=s->size};
+    return mf_open(p->volume,f,&e);
+}
+static uint32_t attack_min(const pv_sample *s){return 2u*((s->rate*6u+999u)/1000u);}
+static int cache_source(pv_player *p,pv_sample *s,unsigned at,uint32_t budget,unsigned single){
+    uint32_t bytes=s->samples*2u;
+    if(bytes>budget){
+        bytes=budget&~1u;
+        /* Prefer a body that starts on a sector boundary when possible. */
+        uint32_t aligned=(s->data_offset+bytes)&~(PV_SECTOR-1u);
+        if(aligned>s->data_offset&&(single||aligned-s->data_offset>=attack_min(s)))bytes=aligned-s->data_offset;
+    }
+    if(at>PV_MULTI_LIMIT||bytes>PV_MULTI_LIMIT-at||bytes/2u>UINT16_MAX)return -1;
+    s->attack_offset=(uint16_t)at;s->cached=(uint16_t)(bytes/2u);
+    mf_file f;
+    return bytes&&(source_open(p,s,&f)||mf_read_at(&f,s->data_offset,arena(p)+at,bytes))?-1:0;
+}
 int pv_prepare(pv_player *p,unsigned t,mf_volume *v,const mf_entry *e,
-               uint8_t pages[PV_PAGES][PV_PAGE],unsigned root,unsigned channel){
-    if(t>=PV_TRACKS||root>127||channel>15)return -1;
+               pv_memory *memory,unsigned root,unsigned channel){
+    if(t>=PV_TRACKS||root>127||channel>15||p->multi_samples||bind(p,v,memory))return -1;
     unsigned i=0;
-    /* Same mounted FAT volume: same directory entry cluster and size. */
-    for(;i<p->samples;i++)if(p->sample[i].start.entry.cluster==e->cluster&&
-        p->sample[i].start.entry.size==e->size)break;
+    for(;i<p->samples;i++)if(p->sample[i].cluster==e->cluster&&p->sample[i].size==e->size)break;
     if(i==p->samples){
         if(i>=PV_TRACKS)return -1;
-        pv_sample *s=&p->sample[i];mw_wav w;
-        if(mf_open(v,&s->start,e)||mw_parse(mf_read_at,&s->start,e->size,&w))return -1;
-        /* End the attack at a file-sector boundary so every body block
-           is read once, including across wrap and interleaved file heads. */
-        uint32_t bytes=PV_PAGE-(w.data_offset&(PV_SECTOR-1u));
-        if(w.data_bytes<bytes)bytes=w.data_bytes;
-        if(mf_read_at(&s->start,w.data_offset,pages[i],bytes))return -1;
-        s->attack=pages[i];s->cached=bytes/2;s->samples=w.data_bytes/2;
-        s->offset=w.data_offset+bytes;s->rate=w.sample_rate;p->samples++;
+        pv_sample *s=&p->sample[i];
+        if(read_source(s,v,e)||cache_source(p,s,i*PV_PAGE,PV_PAGE,1))return -1;
+        p->samples++;p->arena_used=p->samples*PV_PAGE;
     }
-    p->track[t]=(pv_track){.sample=i,.root=root,.channel=channel,.min_buffered=UINT32_MAX};
+    p->track[t]=(pv_track){.sample=i,.root=root,.channel=channel,.rate=p->sample[i].rate,.min_buffered=UINT32_MAX};
     p->mask|=1u<<t;return 0;
 }
-void pv_arm(pv_player *p,uint8_t pages[PV_PAGES][PV_PAGE]){
-    p->capacity=p->samples?PV_PAGES-p->samples:0;
-    p->pool=pages+p->samples;p->sector_count=p->capacity*8u;p->free_count=p->sector_count;
+int pv_note_number(const char *name){
+    unsigned n=0;while(name[n])n++;
+    if(n<7||name[n-4]!='.'||(name[n-3]!='W'&&name[n-3]!='w')||
+       (name[n-2]!='A'&&name[n-2]!='a')||(name[n-1]!='V'&&name[n-1]!='v'))return -1;
+    unsigned note=0;
+    for(unsigned i=n-7;i<n-4;i++){
+        if(name[i]<'0'||name[i]>'9')return -1;
+        note=note*10u+(unsigned)(name[i]-'0');
+    }
+    return note<=127u?(int)note:-1;
+}
+int pv_prepare_multi(pv_player *p,unsigned t,mf_volume *v,uint32_t instrument,
+                     pv_memory *memory,unsigned channel){
+    if(t>=PV_TRACKS||channel>15||!instrument||bind(p,v,memory))return -1;
+    pv_track tr={.instrument=instrument,.channel=channel,.min_buffered=UINT32_MAX};
+    for(unsigned i=0;i<PV_TRACKS;i++)if((p->mask&(1u<<i))&&p->track[i].instrument==instrument){
+        tr.record=p->track[i].record;tr.count=p->track[i].count;tr.rate=p->track[i].rate;
+        p->track[t]=tr;p->mask|=1u<<t;return 0;
+    }
+    unsigned first=(p->arena_used+sizeof(pv_sample)-1u)/sizeof(pv_sample);
+    mf_dir dir;if(mf_open_dir(v,instrument,&dir))return -1;
+    mf_entry e;int rc;unsigned count=0,common=0;
+    while((rc=mf_next_wav(&dir,&e))==1){
+        int note=pv_note_number(e.name);if(note<0)continue;
+        if(count>=128u||(first+count+1u)*sizeof(pv_sample)>PV_MULTI_LIMIT)return -2;
+        pv_sample *records=memory->records+first;
+        unsigned j=0;while(j<count&&records[j].note<(unsigned)note)j++;
+        if(j<count&&records[j].note==(unsigned)note)return -3;
+        pv_sample s;if(read_source(&s,v,&e))return -1;
+        s.note=(uint8_t)note;
+        if(!count)common=s.rate;else if(common!=s.rate)common=0;
+        for(unsigned k=count;k>j;k--)records[k]=records[k-1u];
+        records[j]=s;count++;
+    }
+    if(rc<0)return -1;
+    if(!count)return -4;
+    tr.record=(uint16_t)first;tr.count=(uint16_t)count;tr.rate=(uint16_t)common;
+    p->arena_used=(first+count)*sizeof(pv_sample);p->multi_samples+=count;
+    p->track[t]=tr;p->mask|=1u<<t;return 0;
+}
+int pv_cache_multi(pv_player *p){
+    if(!p->multi_samples)return 0;
+    unsigned at=p->arena_used;
+    uint32_t sum_rate=0,space=PV_MULTI_LIMIT-at;
+    for(unsigned t=0;t<PV_TRACKS;t++){
+        pv_track *tr=&p->track[t];if(!tr->instrument)continue;
+        unsigned shared=0;for(unsigned j=0;j<t;j++)if(p->track[j].instrument==tr->instrument)shared=1;
+        if(!shared)for(unsigned j=0;j<tr->count;j++)sum_rate+=p->memory->records[tr->record+j].rate;
+    }
+    if(!sum_rate)return -1;
+    for(unsigned t=0;t<PV_TRACKS;t++){
+        pv_track *tr=&p->track[t];if(!tr->instrument)continue;
+        unsigned shared=0;for(unsigned j=0;j<t;j++)if(p->track[j].instrument==tr->instrument)shared=1;
+        if(shared)continue;
+        for(unsigned j=0;j<tr->count;j++){
+            pv_sample *s=p->memory->records+tr->record+j;
+            /* Equal approximate attack time for mixed source rates. Product
+               <= 40 KiB * 44100 and fits uint32_t. */
+            uint32_t budget=space*(uint32_t)s->rate/sum_rate;
+            if(budget>PV_PAGE)budget=PV_PAGE;
+            if(cache_source(p,s,at,budget,0))return -1;
+            at+=2u*s->cached;
+        }
+    }
+    p->arena_used=at;return 0;
+}
+void pv_arm(pv_player *p,pv_memory *memory){
+    unsigned reserved=(p->arena_used+PV_PAGE-1u)/PV_PAGE;
+    unsigned pool_pages=PV_PAGES-reserved;
+    p->capacity=p->multi_samples?PV_MAX_VOICES:p->samples?PV_PAGES-p->samples:0;
+    p->pool=memory->pages+reserved;p->sector_count=p->capacity?pool_pages*8u:0;p->free_count=p->sector_count;
     for(unsigned i=0;i<p->free_count;i++)p->free_ids[i]=(uint8_t)i;
     for(unsigned i=0;i<p->capacity;i++){
         memset(p->voice[i].blocks,PV_NO_BLOCK,PV_BLOCKS);
@@ -53,11 +144,18 @@ unsigned pv_active(const pv_player *p){unsigned n=0;for(unsigned i=0;i<p->capaci
 unsigned pv_track_active(const pv_player *p,unsigned t){unsigned n=0;for(unsigned i=0;i<p->capacity;i++)if(p->voice[i].active&&p->voice[i].track==t)n++;return n;}
 uint32_t pv_track_rate(const pv_player *p,unsigned t){
     if(t>=PV_TRACKS||!(p->mask&(1u<<t)))return 0;
-    return p->sample[p->track[t].sample].rate;
+    return p->track[t].rate;
 }
 static void note_on(pv_player *p,unsigned t,unsigned note){
-    pv_track *tr=&p->track[t];const pv_sample *s=&p->sample[tr->sample];
-    int diff=(int)note-(int)tr->root;
+    pv_track *tr=&p->track[t];const pv_sample *s;
+    int diff=0;
+    if(tr->instrument){
+        const pv_sample *records=p->memory->records+tr->record;
+        unsigned lo=0,hi=tr->count;
+        while(lo<hi){unsigned m=(lo+hi)/2u;if(records[m].note<note)lo=m+1u;else hi=m;}
+        if(lo==tr->count||records[lo].note!=note){p->rejected++;return;}
+        s=&records[lo];
+    }else{s=&p->sample[tr->sample];diff=(int)note-(int)tr->root;}
     if(diff< -24||diff>24){p->rejected++;return;}
     unsigned pick=p->capacity,idle=p->capacity,old=p->capacity;
     uint32_t oldest=0;
@@ -75,9 +173,14 @@ static void note_on(pv_player *p,unsigned t,unsigned note){
         else return;
     }
     pv_voice *a=&p->voice[pick];
-    stop(a);a->track=t;a->note=note;a->pos=0;a->frac=0;
+    stop(a);a->track=t;a->note=note;a->source=s;a->pos=0;a->frac=0;
     a->step=ratios[diff+24]>>(s->rate==11025?2u:s->rate==22050?1u:0u);
-    a->age=++p->age;tr->triggers++;BARRIER();a->active=1;
+    /* Dense banks may have insufficient attack time for a full USB read.
+       Wait for body headroom BEFORE emitting any audio, not mid-attack. */
+    unsigned wait=tr->instrument&&s->cached<s->samples&&
+                  2u*s->cached<attack_min(s);
+    if(wait)p->waits++;
+    a->age=++p->age;tr->triggers++;BARRIER();a->active=wait?2u:1u;
 }
 void pv_event(pv_player *p,unsigned e,unsigned gate){
     unsigned type=e>>11,ch=(e>>7)&15u,note=e&127u;
@@ -100,7 +203,7 @@ static uint32_t available(const pv_voice *a,const pv_sample *s){
     return prefix+body;
 }
 static int all_read(const pv_voice *a,const pv_sample *s){
-    return s->cached==s->samples||(a->epoch==a->generation&&a->produced==(s->samples-s->cached)*2u);
+    return s->cached==s->samples||(a->epoch==a->generation&&a->produced==body_size(s));
 }
 int pv_headroom(const pv_player *p){
     for(unsigned i=0;i<p->capacity;i++){
@@ -119,8 +222,10 @@ int pv_service(pv_player *p){
         uint32_t gen=a->generation;const pv_sample *s=sample_of(p,a);
         if(a->epoch!=gen){
             release_all(p,a);
-            a->file=s->start;a->file.cache=&a->fat;a->offset=s->offset;
-            a->produced=a->consumed=a->released=0;
+            if(source_open(p,s,&a->file))return -1;
+            a->file.cache=&a->fat;a->offset=body_start(s);
+            a->produced=a->released=0;
+            a->consumed=s->data_offset+2u*s->cached-a->offset;
             BARRIER();a->epoch=gen;
         }
         if(a->generation!=gen||!a->active)continue;
@@ -147,7 +252,7 @@ int pv_service(pv_player *p){
     if(!a->active||a->generation!=chosen_gen||a->epoch!=chosen_gen)return 0;
     uint32_t prod=a->produced,off=a->offset;
     const pv_sample *s=sample_of(p,a);
-    uint32_t total=(s->samples-s->cached)*2u;
+    uint32_t total=body_size(s);
     if(a->generation!=chosen_gen||prod>=total)return 0;
     unsigned slot=(prod/PV_SECTOR)&(PV_BLOCKS-1u);
     if(a->blocks[slot]!=PV_NO_BLOCK)return 0;
@@ -158,8 +263,8 @@ int pv_service(pv_player *p){
     a->offset=off+n;BARRIER();a->produced=prod+n;return (int)n;
 }
 static const uint8_t *span(const pv_player *p,const pv_voice *a,const pv_sample *s,uint32_t i,uint32_t *count){
-    if(i<s->cached){*count=s->cached-i;return s->attack+2u*i;}
-    uint32_t off=2u*(i-s->cached);
+    if(i<s->cached){*count=s->cached-i;return (const uint8_t *)p->memory+s->attack_offset+2u*i;}
+    uint32_t off=s->data_offset+2u*i-body_start(s);
     if(a->epoch!=a->generation||off<a->consumed||off+2u>a->produced)return 0;
     unsigned id=a->blocks[(off/PV_SECTOR)&(PV_BLOCKS-1u)];
     if(id==PV_NO_BLOCK)return 0;
@@ -183,7 +288,12 @@ void pv_render(pv_player *p,int16_t *out,int32_t *mix,uint32_t frames){
     unsigned count=0;
     for(unsigned i=0;i<p->capacity;i++){
         pv_voice *a=&p->voice[i];if(!a->active)continue;
-        count++;const pv_sample *s=sample_of(p,a);pv_track *t=&p->track[a->track];
+        const pv_sample *s=sample_of(p,a);pv_track *t=&p->track[a->track];
+        if(a->active==2u){
+            if(!all_read(a,s)&&available(a,s)<attack_min(s))continue;
+            a->active=1;
+        }
+        count++;
         uint32_t pos=a->pos,frac=a->frac;
         /* Original 44.1 kHz pitch: mix contiguous PCM spans instead of
            performing per-frame cache lookups and phase calculations. */
@@ -212,9 +322,9 @@ void pv_render(pv_player *p,int16_t *out,int32_t *mix,uint32_t frames){
           }
         }
         if(pos>=s->cached&&a->epoch==a->generation){
-            uint32_t c=((pos>s->samples?s->samples:pos)-s->cached)*2u;
+            uint32_t c=s->data_offset+2u*(pos>s->samples?s->samples:pos)-body_start(s);
             if(c>a->produced)c=a->produced;
-            a->consumed=c;
+            if(c>a->consumed)a->consumed=c;
         }
         a->pos=pos;a->frac=frac;
         if(pos>=s->samples)a->active=0;

@@ -73,11 +73,28 @@ static int cycle(uint32_t c,uint32_t *anchor,uint32_t *power,uint32_t *len){
     if(++*len==*power){*anchor=c;*power*=2;*len=0;}
     return 0;
 }
-void mf_root(mf_volume *v,mf_dir *d){
-    memset(d,0,sizeof *d);d->v=v;d->cluster=d->cycle_anchor=v->root;d->cycle_power=1;
+int mf_open_dir(mf_volume *v,uint32_t cluster,mf_dir *d){
+    if(!cluster_ok(v,cluster))return -1;
+    memset(d,0,sizeof *d);d->v=v;d->cluster=d->cycle_anchor=cluster;d->cycle_power=1;
+    return 0;
 }
-int mf_next_wav(mf_dir *d,mf_entry *entry){
+void mf_root(mf_volume *v,mf_dir *d){(void)mf_open_dir(v,v->root,d);}
+static unsigned upper(unsigned c){return c>='a'&&c<='z'?c-'a'+'A':c;}
+static int same_name(const char *a,const char *b){
+    while(*a&&*b&&upper((uint8_t)*a)==upper((uint8_t)*b)){a++;b++;}
+    return !*a&&!*b;
+}
+static uint8_t short_checksum(const uint8_t *e){
+    uint8_t sum=0;
+    for(unsigned i=0;i<11;i++)sum=(uint8_t)((sum>>1)|(sum<<7))+e[i];
+    return sum;
+}
+static int next_entry(mf_dir *d,mf_entry *entry,unsigned want_dir){
     mf_volume *v=d->v;
+    /* Every call consumes complete LFN/SFN groups. Never trust orphaned or
+       invalid LFN slots; use the short alias in that case. */
+    char lfn[23]={0};unsigned pending=0,valid=0,chksum=0;
+    static const uint8_t positions[13]={1,3,5,7,9,14,16,18,20,22,24,28,30};
     while(!d->done){
         if(d->index==16*v->spc){
             uint32_t n;int rc=next(v,d->cluster,&n);
@@ -89,15 +106,39 @@ int mf_next_wav(mf_dir *d,mf_entry *entry){
         if(sector(v,data_lba(v,d->cluster)+i/16,0)){d->done=1;return -1;}
         const uint8_t *e=v->data+(i%16)*32;
         if(!e[0]){d->done=1;return 0;}
-        if(e[0]==0xe5||(e[11]&0x1e)||memcmp(e+8,"WAV",3))continue;
+        if(e[0]==0xe5){valid=0;continue;}
+        if(e[11]==0x0f){
+            unsigned ord=e[0]&0x1f;
+            if(e[0]&0x40){memset(lfn,0,sizeof lfn);valid=ord>=1&&ord<=2;pending=ord;chksum=e[13];}
+            if(!valid||ord!=pending||!ord||(e[0]&0xa0)||e[12]||le16(e+26)||e[13]!=chksum){valid=0;continue;}
+            for(unsigned k=0;k<13;k++){
+                unsigned at=(ord-1u)*13u+k;uint16_t c=le16(e+positions[k]);
+                if(c==0||c==0xffff){if(at<sizeof lfn)lfn[at]=0;continue;}
+                if(at>=sizeof lfn-1u||c<32||c>126||c=='/'||c==92){valid=0;break;}
+                lfn[at]=(char)c;
+            }
+            pending--;continue;
+        }
+        int use_lfn=valid&&!pending&&chksum==short_checksum(e)&&lfn[0];
+        valid=0;
+        if(e[0]=='.'||(e[11]&0x08)||!!(e[11]&0x10)!=want_dir)continue;
+        if(!want_dir&&(e[11]&0x06||memcmp(e+8,"WAV",3)))continue;
         uint32_t c=((uint32_t)le16(e+20)<<16|le16(e+26))&0x0fffffff,size=le32(e+28);
-        if(!cluster_ok(v,c)||size<44)continue;
+        if(!cluster_ok(v,c)||(!want_dir&&size<44))continue;
         memset(entry,0,sizeof *entry);entry->cluster=c;entry->size=size;
+        if(use_lfn){memcpy(entry->name,lfn,sizeof lfn);return 1;}
         unsigned j=0;for(unsigned k=0;k<8&&e[k]!=' ';k++)entry->name[j++]=(char)e[k];
-        memcpy(entry->name+j,".WAV",5);
+        if(!want_dir)memcpy(entry->name+j,".WAV",5);
         return 1;
     }
     return 0;
+}
+int mf_next_wav(mf_dir *d,mf_entry *entry){return next_entry(d,entry,0);}
+int mf_next_dir(mf_dir *d,mf_entry *entry){return next_entry(d,entry,1);}
+int mf_find_dir(mf_volume *v,uint32_t parent,const char *name,mf_entry *entry){
+    mf_dir d;if(mf_open_dir(v,parent,&d))return -1;
+    int rc;while((rc=mf_next_dir(&d,entry))==1)if(same_name(name,entry->name))return 1;
+    return rc;
 }
 int mf_open(mf_volume *v,mf_file *f,const mf_entry *e){
     if(!v||!f||!e||!cluster_ok(v,e->cluster)||!e->size)return -1;

@@ -1,4 +1,4 @@
-# MASHINA STREAM v0.6.2 — 11.025 kHz and mixed-rate streaming
+# MASHINA STREAM v0.7 — instrument folders and multisampling
 
 **Experimental candidate.** Install only with the latest MASHINA LOADER on one
 previously tested old-flash-chip FM1. No OTA updater is embedded; do not use
@@ -10,27 +10,27 @@ simulation, but new-chip physical installation has not been verified here.
    Keep a known-good recovery FWSC available. Use the loader's ordinary
    verify/dry-run and same-device backup match workflow. Cancel on a mismatch or
    compatibility error. Do not disconnect power during installation.
-2. Prepare PCM16 mono WAVs at 11,025, 22,050 and 44,100 Hz on the FAT32 stick (ideally the same sound/length at each rate), connect TRS MIDI
-   controller on channel 1. PLAY mounts and selects the first six files,
-   root 60 (C4), channel 1.
-3. While stopped, use K1 to select track, K2 to browse WAVs, K3 to set root,
-   K4 to set MIDI channel. OCT- turns the selected track OFF; OCT+ turns it
-   ON without losing its file assignment. Both OCT toggle ONE SHOT/GATE.
-   SELECT adjusts master volume. PLAY arms MIDI, wait for MIDI ARMED.
-4. After arming, each prepared track shows 11K, 22K or 44K according to
-   its WAV header. No global rate setting is needed. For comparison, enable
-   one track at a time and play increasingly large chords with the same notes
-   and source sound at all three rates. Then enable three or six tracks with
-   mixed-rate WAVs on the same channel and try both ONE SHOT and GATE.
-   The DAC remains at nominal 44.1 kHz. No new voice restriction has been
-   added beyond the existing 12–17 descriptors. High pitches need higher
-   USB throughput. PLAY disarms for editing, retaining statistics.
+2. Prepare a FAT32 stick with `STREAMER/INSTRUMENTS/PIANO/PIANO036.WAV`
+   etc. Use one PCM16 mono 11,025/22,050/44,100 Hz WAV per note. Filenames
+   must end in a three-digit MIDI note (000–127); 8.3 names are recommended.
+   Put single WAVs directly in STREAMER if also testing transposed playback.
+   The old USB root single-WAV workflow is available when STREAMER is absent.
+3. PLAY mounts. OCT- selects ASSIGN: K1 track, K2 source, K3 SINGLE/MULTI,
+   K4 channel. OCT+ selects EDIT: K1 track, K2 OFF/ON, K3 SINGLE root,
+   K4 global ONE SHOT/GATE. SELECT controls master volume. Both OCT toggle
+   gate mode as before. For the first test turn off all tracks except one,
+   assign PIANO in MULTI and channel 1, then PLAY to arm. Wait for MIDI ARMED.
+4. Test actual MIDI notes in the bank, including low/high notes, chords,
+   rapid retrigger and both gate modes. Missing notes are silent (MISS).
+   Compare the same instrument exported at different source rates. Stop and
+   add more instruments, including mixed SINGLE/MULTI and multiple channel-1
+   MULTI layers. Dense banks have shorter attack caches and some initial
+   prefill; note any perceptible latency. WAIT counts prefill starts, not
+   duration. The existing voice descriptor limit remains; there is no
+   additional per-track polyphony cap.
 5. Report audible dropouts/latency, U (per-track cumulative underruns),
-   M (minimum live buffered bytes), DMA (late halves), ISR (max microseconds),
-   USB (max sector latency us), R/S (peak physical sector reads/s including
-   FAT metadata), LOST, STEAL, PITCH. While stopped K1 selects track and the
-   top line shows its U/M; while armed rows show U/M. Data and flash writes
-   are absent. No reboot required.
+   M (minimum buffered bytes), DMA, ISR, USB, R/S, LOST, STEAL, MISS and WAIT.
+   PLAY disarms for editing, retaining statistics. No reboot required.
 6. To return to the bootloader, hold both OCT keys at boot. Use your established
    loader/recovery workflow to install a known-good firmware if needed.
 

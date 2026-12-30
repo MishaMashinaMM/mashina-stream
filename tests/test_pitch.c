@@ -108,7 +108,7 @@ static int read_sector(void *ctx,uint32_t lba,uint8_t *out){
 
 
 static uint32_t ticks(void *ctx){return ((disk *)ctx)->ticks;}
-static uint8_t pages[PV_PAGES][PV_PAGE];
+static pv_memory memory;
 static void setup(disk *d,pv_player *p,mf_volume v[PV_TRACKS],mf_entry e[PV_TRACKS],unsigned rate){
     memset(d,0,sizeof *d);memset(p,0,sizeof *p);d->p=p;
     for(unsigned i=0;i<PV_TRACKS;i++){
@@ -125,8 +125,8 @@ static void until(disk *d,uint32_t end){
 static void exact(unsigned rate,unsigned tracks,unsigned note,uint32_t step){
     disk d;pv_player p;mf_volume v[PV_TRACKS];mf_entry e[PV_TRACKS];
     setup(&d,&p,v,e,rate);
-    for(unsigned i=0;i<tracks;i++)assert(!pv_prepare(&p,i,&v[0],&e[i],pages,60,0));
-    pv_arm(&p,pages);assert(p.capacity==PV_PAGES-tracks);
+    for(unsigned i=0;i<tracks;i++)assert(!pv_prepare(&p,i,&v[0],&e[i],&memory,60,0));
+    pv_arm(&p,&memory);assert(p.capacity==PV_PAGES-tracks);
     uint32_t reads=d.reads;pv_event(&p,PV_EVENT(PV_ON,0,note),0);
     assert(d.reads==reads&&pv_active(&p)==tracks);
     d.active=d.check=1;d.expected_count=tracks;d.step=step;
@@ -147,10 +147,10 @@ static void mixed_rates(void){
         /* Retain the directory entry sizes and cluster chains from setup,
            so the files are equally long in bytes but have different durations. */
         d.rate[i]=rates[i];
-        assert(!pv_prepare(&p,i,&v[0],&e[i],pages,roots[i],0));
+        assert(!pv_prepare(&p,i,&v[0],&e[i],&memory,roots[i],0));
         assert(pv_track_rate(&p,i)==rates[i]);
     }
-    pv_arm(&p,pages);
+    pv_arm(&p,&memory);
     uint32_t reads=d.reads;
     pv_event(&p,PV_EVENT(PV_ON,0,60),1);
     assert(d.reads==reads&&pv_active(&p)==PV_TRACKS);
@@ -164,8 +164,8 @@ static void mixed_rates(void){
 static void low_rate_polyphony(void){
     disk d;pv_player p;mf_volume v[PV_TRACKS];mf_entry e[PV_TRACKS];
     setup(&d,&p,v,e,11025);
-    assert(!pv_prepare(&p,0,&v[0],&e[0],pages,60,0));
-    pv_arm(&p,pages);
+    assert(!pv_prepare(&p,0,&v[0],&e[0],&memory,60,0));
+    pv_arm(&p,&memory);
     uint32_t reads=d.reads;
     for(unsigned n=52;n<=68;n++)pv_event(&p,PV_EVENT(PV_ON,0,n),1);
     assert(pv_active(&p)==17&&d.reads==reads&&!p.steals);
@@ -178,9 +178,9 @@ static void low_rate_polyphony(void){
 static void poly(void){
     disk d;pv_player p;mf_volume v[PV_TRACKS];mf_entry e[PV_TRACKS];setup(&d,&p,v,e,11025);
     /* Two tracks share one attack, another channel is isolated. */
-    assert(!pv_prepare(&p,0,&v[0],&e[0],pages,60,0));
-    assert(!pv_prepare(&p,1,&v[0],&e[0],pages,60,1));
-    pv_arm(&p,pages);assert(p.samples==1&&p.capacity==17);
+    assert(!pv_prepare(&p,0,&v[0],&e[0],&memory,60,0));
+    assert(!pv_prepare(&p,1,&v[0],&e[0],&memory,60,1));
+    pv_arm(&p,&memory);assert(p.samples==1&&p.capacity==17);
     for(unsigned i=48;i<58;i++)pv_event(&p,PV_EVENT(PV_ON,0,i),0);
     assert(pv_active(&p)==10&&pv_track_active(&p,0)==10&&!pv_track_active(&p,1));
     d.active=1;until(&d,OUT_RATE/2);assert(p.track[0].underruns==0&&pv_active(&p)==10);
@@ -211,9 +211,9 @@ static void pool_check(const pv_player *p){
 }
 static void adaptive(void){
     disk d;pv_player p;mf_volume v[PV_TRACKS];mf_entry e[PV_TRACKS];setup(&d,&p,v,e,44100);
-    assert(!pv_prepare(&p,0,&v[0],&e[0],pages,60,0));
-    assert(!(p.sample[0].offset&511u));
-    pv_arm(&p,pages);pool_check(&p);
+    assert(!pv_prepare(&p,0,&v[0],&e[0],&memory,60,0));
+    assert(!((p.sample[0].data_offset+2u*p.sample[0].cached)&511u));
+    pv_arm(&p,&memory);pool_check(&p);
     pv_event(&p,PV_EVENT(PV_ON,0,54),0);
     for(unsigned i=0;i<PV_BLOCKS;i++)assert(pv_service(&p)>0);
     assert(p.voice[0].produced==8192);pool_check(&p);

@@ -30,7 +30,11 @@ typedef struct {
 } mf_file;
 int mf_mount(mf_volume *v,mf_sector_fn read,mf_ticks_fn ticks,void *ctx,uint32_t blocks);
 void mf_root(mf_volume *v,mf_dir *d);
-/* Iterate root WAV files (8.3 names initially): 1 file, 0 end, -1 error. */
+/* Iterate WAVs / child directories; short names and validated ASCII LFN <= 22 chars. */
+int mf_open_dir(mf_volume *v,uint32_t cluster,mf_dir *d);
+int mf_next_dir(mf_dir *d,mf_entry *entry);
+/* Find named child directory: 1 found, 0 absent, -1 error. */
+int mf_find_dir(mf_volume *v,uint32_t parent,const char *name,mf_entry *entry);
 int mf_next_wav(mf_dir *d,mf_entry *entry);
 int mf_open(mf_volume *v,mf_file *f,const mf_entry *entry);
 /* Arbitrary forward offsets without reading skipped payload; backward seeks

@@ -2,21 +2,77 @@
 
 Standalone research firmware for streaming WAV audio directly from USB mass storage on the M-VAVE FM1.
 
-**Current status:** v0.1/v0.3/v0.4 continuous hardware passes (six streams at 22.05 and 44.1 kHz); v0.5 MIDI triggering hardware passed without reported dropouts, underruns or perceptible latency. v0.6 physically tested pitched playback: roughly three clean 44.1 kHz voices or six 22.05 kHz voices on one track; layered tracks appeared more efficient, no latency reported. v0.6.1 adaptive streaming physically tested: approximately 14 clean voices at 22.05 kHz and seven at 44.1 kHz. v0.6.2 verifies 11.025 kHz and mixed-rate playback; physical test pending.
+**Current status:** v0.1/v0.3/v0.4 continuous hardware passes (six streams at 22.05 and 44.1 kHz); v0.5 MIDI triggering hardware passed without reported dropouts, underruns or perceptible latency. v0.6 physically tested pitched playback: roughly three clean 44.1 kHz voices or six 22.05 kHz voices on one track; layered tracks appeared more efficient, no latency reported. v0.6.1 adaptive streaming physically tested: approximately 14 clean voices at 22.05 kHz and seven at 44.1 kHz. v0.6.2 verifies 11.025 kHz and mixed-rate playback; gated build passed. v0.7 adds per-note instrument folders and the ASSIGN/EDIT pages; physical test pending.
 
 Six independently assignable tracks default to MIDI channel 1 and root 60 (C4). Each matching MIDI note triggers all enabled tracks. Classic variable-speed linear interpolation supports ±24 semitones; ONE SHOT ignores note-off, GATE releases matching notes, same-track/same-note retriggers restart. Tracks referencing the same file share an immutable attack (up to 4 KiB, ending at a sector boundary). A 72 KiB PCM pool supplies adaptive 512-byte streaming blocks, supporting up to 8 KiB buffered per voice when space permits. There are 12–17 voice descriptors depending on distinct enabled WAVs; root/channels can be edited separately, and oldest-voice replacement at descriptor exhaustion is counted. Every voice has an independent FAT-sector cache, avoiding metadata-cache contention. USB bandwidth/ISR timing determine physical usable polyphony, not the descriptor count. Centered mix averages active voices per block; fixed velocity.
 
-The engine reads fragmented FAT32 files sector by sector, with separate FAT and data caches, and streams mono PCM16 WAV (11.025/22.05/44.1 kHz) through a fixed RAM buffer. Source rate is detected automatically from each WAV header (displayed as 11K/22K/44K after arming); rates can be mixed freely across tracks. The audio output remains nominally 44.1 kHz. Source files may be larger than RAM. The first browser uses root-directory 8.3 filenames. Native tests establish logic correctness, not USB timing or audio performance on the FM1.
+The engine reads fragmented FAT32 files sector by sector, with separate FAT and data caches, and streams mono PCM16 WAV (11.025/22.05/44.1 kHz) through a fixed RAM buffer. Source rate is detected automatically from each WAV header (displayed as 11K/22K/44K after arming); rates can be mixed freely across tracks. The audio output remains nominally 44.1 kHz. Source files may be larger than RAM. The FAT32 browser supports nested instrument folders and validated ASCII long names up to 22 characters (otherwise short aliases). Native tests establish logic correctness, not USB timing or audio performance on the FM1.
 
 See [DEV_STATE.md](DEV_STATE.md) for current decisions and next steps and [AGENTS.md](AGENTS.md) for safety rules.
 
+### USB layout
+
+```text
+STREAMER/
+  SOLO.WAV
+  INSTRUMENTS/
+    PIANO/
+      PIANO036.WAV
+      PIANO037.WAV
+      ...
+    OOH/
+      OOH036.WAV
+      OOH037.WAV
+      ...
+```
+
+Use PCM16 mono WAVs at 11,025, 22,050 or 44,100 Hz.
+For MULTI, the final three filename digits are the exact MIDI note (000–127);
+the preceding prefix can vary. Each folder is one instrument, with at most
+one WAV per MIDI note. Missing notes are silent and counted as MISS; duplicate
+note numbers or an invalid numbered WAV prevent arming that instrument.
+Other WAV names are ignored. A short 8.3-compatible prefix (up to five
+characters) is recommended. No fixed note range or file-order requirement.
+The long folder name INSTRUMENTS is supported using FAT long filename entries.
+SINGLE browses WAVs directly in STREAMER, or the USB root if STREAMER is absent.
+
+Six tracks may independently be SINGLE (one transposed WAV) or MULTI
+(exact-pitch per-note WAV, original recorded duration), with shared immutable
+source data for duplicate assignments. Mixed rates are supported even within
+a MULTI instrument. The DAC remains nominally 44.1 kHz.
+Each distinct instrument can index all 128 MIDI notes. Compact maps and attack
+caches share the existing 72 KiB pool; MULTI reserves at least 32 KiB for
+streaming. Cached attack time is distributed by source rate across unique
+notes, with a 4 KiB maximum per attack. When a note has less than ~6 ms cached,
+its audio waits for a small foreground prefill rather than starting then
+stuttering; WAIT counts such starts, not measured milliseconds. No MIDI
+note causes USB reads inside the audio IRQ. The existing maximum of 17 voice
+descriptors is unchanged; physical latency/polyphony depend on the stick
+and total enabled notes. Smaller or shared instruments have larger caches.
+
 ### FM1 controls
 
-Connect a FAT32 stick via powered USB OTG and TRS MIDI keyboard. Put mono PCM16 WAV files in the root. PLAY mounts and assigns the first six WAVs. While stopped, K1 selects the track, K2 browses WAV files, K3 sets root note, K4 sets MIDI channel. These are relative encoders (no pickup required). OCT-/OCT+ turn the selected track OFF/ON without losing its assignment. Both OCT buttons toggle ONE SHOT/GATE. SELECT controls master volume. PLAY arms MIDI or disarms all voices. Track and file settings are edited while stopped; the screen shows per-track U/M while armed, and selected-track statistics on the status line when stopped. USB R/S is peak sector reads per second (includes metadata), USB time is max sector latency, DMA and ISR metrics are retained. Hold both OCT at boot for UBOOT. USB is read-only.
+PLAY mounts/arms/disarms. On a pure instrument stick, the first six available
+instrument folders are assigned automatically. Otherwise SINGLE WAVs are
+initially assigned. Turn the rotary knobs while stopped:
+
+| Page | K1 | K2 | K3 | K4 |
+|---|---|---|---|---|
+| ASSIGN (OCT-) | Track | WAV / instrument folder | SINGLE / MULTI | MIDI channel |
+| EDIT (OCT+) | Track | OFF / ON | Root (SINGLE only) | ONE SHOT / GATE (global) |
+
+Changing SINGLE/MULTI selects the first available source in that mode;
+use K2 to choose another. Changing modes requires stopping, as does other
+track editing. Both OCT buttons toggle global ONE SHOT/GATE, including while
+armed. SELECT adjusts master volume. Track rows display S/M, source name,
+source rate after arming (MIX for mixed-rate banks), and U/M during playback.
+The selected full source name appears on ASSIGN when ready. N is the number
+of indexed notes after arming; WAIT and MISS appear on the performance row.
+Hold both OCT at boot for UBOOT. USB is read-only.
 
 ### Target build (developer only)
 
-`make target TOOLCHAIN=/path/to/pi32v2` cross-compiles and audits the XIP image with a 128 KiB size ceiling and 96 KiB RAM region. GitHub's STREAM FM1 target and FWSC audit uses the pinned pi32v2 LLVM toolchain, verified SDK files and pinned MASHINA LOADER planner. Only after the target layout, exact package payload and full-flash simulations pass is an artifact named MASHINA-STREAM-v0.6.2 uploaded. Do not flash the raw image directly.
+`make target TOOLCHAIN=/path/to/pi32v2` cross-compiles and audits the XIP image with a 128 KiB size ceiling and 96 KiB RAM region. GitHub's STREAM FM1 target and FWSC audit uses the pinned pi32v2 LLVM toolchain, verified SDK files and pinned MASHINA LOADER planner. Only after the target layout, exact package payload and full-flash simulations pass is an artifact named MASHINA-STREAM-v0.7 uploaded. Do not flash the raw image directly.
 
 **Installation:** use MASHINA LOADER only (no embedded OTA). Back up existing performance data and use the loader's dry-run and same-unit backup match. Follow [first hardware test instructions](docs/FIRST-TEST.md).
 
@@ -33,6 +89,8 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Icore core/*.c tests/test_trigger.c -o /t
 /tmp/mashina-trigger-tests
 cc -std=c11 -O2 -Wall -Wextra -Werror -Icore core/*.c tests/test_pitch.c -o /tmp/mashina-pitch-tests
 /tmp/mashina-pitch-tests
+cc -std=c11 -O2 -Wall -Wextra -Werror -Icore core/*.c tests/test_multisample.c -o /tmp/mashina-multisample-tests
+/tmp/mashina-multisample-tests
 ```
 
 ### License
