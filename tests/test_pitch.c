@@ -11,7 +11,7 @@ typedef struct {
     uint32_t reads,ticks,frames,fail_after,fat_reads,data_reads;
     unsigned active,stalls,inject,check;
     uint64_t frac,position;
-    uint32_t step;
+    uint32_t step,steps[PV_TRACKS];
     unsigned expected_count;
 } disk;
 static void le(uint8_t *p,uint32_t v,unsigned n){while(n--){*p++=(uint8_t)v;v>>=8;}}
@@ -36,7 +36,7 @@ static void advance(disk *d,uint32_t us){
             assert(out[i*2]==out[i*2+1]);
             if(d->check){
                 int32_t sum=0;
-                for(unsigned j=0;j<d->expected_count;j++)sum+=expected(d,j,d->position);
+                for(unsigned j=0;j<d->expected_count;j++)sum+=expected(d,j,d->steps[j]?(uint64_t)(d->frames+i)*d->steps[j]:d->position);
                 if(out[i*2]!=sum/(int32_t)(count?count:1)){fprintf(stderr,"rate=%u step=%u frame=%u position=%llu got=%d expected=%d count=%u U=%u\n",d->rate[0],d->step,d->frames+i,(unsigned long long)d->position,out[i*2],sum/(int32_t)(count?count:1),count,d->p->track[0].underruns);assert(0);}
                 d->position+=d->step;
             }
@@ -130,10 +130,50 @@ static void exact(unsigned rate,unsigned tracks,unsigned note,uint32_t step){
     uint32_t reads=d.reads;pv_event(&p,PV_EVENT(PV_ON,0,note),0);
     assert(d.reads==reads&&pv_active(&p)==tracks);
     d.active=d.check=1;d.expected_count=tracks;d.step=step;
-    advance(&d,5000);until(&d,OUT_RATE/2u);
+    advance(&d,5000);until(&d,rate==11025&&note==84?OUT_RATE/4u:OUT_RATE/2u);
     for(unsigned i=0;i<tracks;i++)assert(p.track[i].underruns==0);
     pv_event(&p,PV_EVENT(PV_OFF,0,note),0);assert(pv_active(&p)==tracks);
     pv_event(&p,PV_EVENT(PV_OFF,0,note),1);assert(!pv_active(&p));
+}
+static void mixed_rates(void){
+    disk d;pv_player p;mf_volume v[PV_TRACKS];mf_entry e[PV_TRACKS];
+    setup(&d,&p,v,e,44100);
+    assert(!pv_track_rate(&p,0)&&!pv_track_rate(&p,PV_TRACKS));
+    /* Three source rates coexist, with independent root notes and phase steps. */
+    const uint32_t rates[PV_TRACKS]={11025,22050,44100,11025,22050,44100};
+    const unsigned roots[PV_TRACKS]={60,60,60,48,67,72};
+    const uint32_t steps[PV_TRACKS]={16384,32768,65536,32768,21870,32768};
+    for(unsigned i=0;i<PV_TRACKS;i++){
+        /* Retain the directory entry sizes and cluster chains from setup,
+           so the files are equally long in bytes but have different durations. */
+        d.rate[i]=rates[i];
+        assert(!pv_prepare(&p,i,&v[0],&e[i],pages,roots[i],0));
+        assert(pv_track_rate(&p,i)==rates[i]);
+    }
+    pv_arm(&p,pages);
+    uint32_t reads=d.reads;
+    pv_event(&p,PV_EVENT(PV_ON,0,60),1);
+    assert(d.reads==reads&&pv_active(&p)==PV_TRACKS);
+    memcpy(d.steps,steps,sizeof steps);
+    d.active=d.check=1;d.expected_count=PV_TRACKS;
+    until(&d,OUT_RATE);
+    for(unsigned i=0;i<PV_TRACKS;i++)assert(!p.track[i].underruns);
+    pv_event(&p,PV_EVENT(PV_OFF,0,60),1);assert(!pv_active(&p));
+    assert(!pv_service(&p)&&p.free_count==p.sector_count);
+}
+static void low_rate_polyphony(void){
+    disk d;pv_player p;mf_volume v[PV_TRACKS];mf_entry e[PV_TRACKS];
+    setup(&d,&p,v,e,11025);
+    assert(!pv_prepare(&p,0,&v[0],&e[0],pages,60,0));
+    pv_arm(&p,pages);
+    uint32_t reads=d.reads;
+    for(unsigned n=52;n<=68;n++)pv_event(&p,PV_EVENT(PV_ON,0,n),1);
+    assert(pv_active(&p)==17&&d.reads==reads&&!p.steals);
+    d.active=1;until(&d,OUT_RATE);
+    assert(pv_active(&p)==17&&!p.track[0].underruns&&!p.steals);
+    printf("11.025 kHz seventeen voices (notes 52-68): FAT reads=%u, data reads=%u, underruns=%u\n",d.fat_reads,d.data_reads,p.track[0].underruns);
+    pv_event(&p,PV_EVENT(PV_PANIC,0,0),1);assert(!pv_active(&p));
+    assert(!pv_service(&p)&&p.free_count==p.sector_count);
 }
 static void poly(void){
     disk d;pv_player p;mf_volume v[PV_TRACKS];mf_entry e[PV_TRACKS];setup(&d,&p,v,e,11025);
@@ -203,6 +243,9 @@ static void parser(void){
 int main(void){
     parser();exact(44100,6,60,65536);exact(22050,6,72,65536);
     exact(44100,1,72,131072);exact(44100,1,48,32768);
-    exact(22050,1,67,49096);poly();adaptive();
+    exact(22050,1,67,49096);
+    exact(11025,6,60,16384);exact(11025,1,48,8192);
+    exact(11025,1,67,24548);exact(11025,1,84,65536);
+    mixed_rates();low_rate_polyphony();poly();adaptive();
     puts("STREAM pitched layer, interpolation, shared cache, polyphony and MIDI tests PASS");
 }

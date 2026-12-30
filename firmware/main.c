@@ -311,6 +311,10 @@ static void ui_row(unsigned row){
         str_add(s,&i,(have_mask&bit)?selected[lane].name:"OFF");
         color=pv_track_active(&player,lane)?GREEN:active_slot==lane?BLUE:WHITE;
         if(have_mask&bit){
+            /* The WAV header selects the rate independently for every track.
+               Show it once prepared, retaining it after STOP until reassigned. */
+            uint32_t rate=pv_track_rate(&player,lane);
+            if(rate)str_add(s,&i,rate==11025u?" 11K":rate==22050u?" 22K":" 44K");
             if(playing){
                 str_add(s,&i," U:");num_add(s,&i,player.track[lane].underruns);
                 str_add(s,&i," M:");num_add(s,&i,player.track[lane].min_buffered==UINT32_MAX?0:player.track[lane].min_buffered);

@@ -2,11 +2,11 @@
 
 Standalone research firmware for streaming WAV audio directly from USB mass storage on the M-VAVE FM1.
 
-**Current status:** v0.1/v0.3/v0.4 continuous hardware passes (six streams at 22.05 and 44.1 kHz); v0.5 MIDI triggering hardware passed without reported dropouts, underruns or perceptible latency. v0.6 physically tested pitched playback: roughly three clean 44.1 kHz voices or six 22.05 kHz voices on one track; layered tracks appeared more efficient, no latency reported. v0.6.1 optimizes buffering and cache locality and adds direct K controls; physical test pending.
+**Current status:** v0.1/v0.3/v0.4 continuous hardware passes (six streams at 22.05 and 44.1 kHz); v0.5 MIDI triggering hardware passed without reported dropouts, underruns or perceptible latency. v0.6 physically tested pitched playback: roughly three clean 44.1 kHz voices or six 22.05 kHz voices on one track; layered tracks appeared more efficient, no latency reported. v0.6.1 adaptive streaming physically tested: approximately 14 clean voices at 22.05 kHz and seven at 44.1 kHz. v0.6.2 verifies 11.025 kHz and mixed-rate playback; physical test pending.
 
 Six independently assignable tracks default to MIDI channel 1 and root 60 (C4). Each matching MIDI note triggers all enabled tracks. Classic variable-speed linear interpolation supports ±24 semitones; ONE SHOT ignores note-off, GATE releases matching notes, same-track/same-note retriggers restart. Tracks referencing the same file share an immutable attack (up to 4 KiB, ending at a sector boundary). A 72 KiB PCM pool supplies adaptive 512-byte streaming blocks, supporting up to 8 KiB buffered per voice when space permits. There are 12–17 voice descriptors depending on distinct enabled WAVs; root/channels can be edited separately, and oldest-voice replacement at descriptor exhaustion is counted. Every voice has an independent FAT-sector cache, avoiding metadata-cache contention. USB bandwidth/ISR timing determine physical usable polyphony, not the descriptor count. Centered mix averages active voices per block; fixed velocity.
 
-The engine reads fragmented FAT32 files sector by sector, with separate FAT and data caches, and streams mono PCM16 WAV (11.025/22.05/44.1 kHz) through a fixed RAM buffer. Source files may be larger than RAM. The first browser uses root-directory 8.3 filenames. Native tests establish logic correctness, not USB timing or audio performance on the FM1.
+The engine reads fragmented FAT32 files sector by sector, with separate FAT and data caches, and streams mono PCM16 WAV (11.025/22.05/44.1 kHz) through a fixed RAM buffer. Source rate is detected automatically from each WAV header (displayed as 11K/22K/44K after arming); rates can be mixed freely across tracks. The audio output remains nominally 44.1 kHz. Source files may be larger than RAM. The first browser uses root-directory 8.3 filenames. Native tests establish logic correctness, not USB timing or audio performance on the FM1.
 
 See [DEV_STATE.md](DEV_STATE.md) for current decisions and next steps and [AGENTS.md](AGENTS.md) for safety rules.
 
@@ -16,7 +16,7 @@ Connect a FAT32 stick via powered USB OTG and TRS MIDI keyboard. Put mono PCM16 
 
 ### Target build (developer only)
 
-`make target TOOLCHAIN=/path/to/pi32v2` cross-compiles and audits the XIP image with a 128 KiB size ceiling and 96 KiB RAM region. GitHub's STREAM FM1 target and FWSC audit uses the pinned pi32v2 LLVM toolchain, verified SDK files and pinned MASHINA LOADER planner. Only after the target layout, exact package payload and full-flash simulations pass is an artifact named MASHINA-STREAM-v0.6.1 uploaded. Do not flash the raw image directly.
+`make target TOOLCHAIN=/path/to/pi32v2` cross-compiles and audits the XIP image with a 128 KiB size ceiling and 96 KiB RAM region. GitHub's STREAM FM1 target and FWSC audit uses the pinned pi32v2 LLVM toolchain, verified SDK files and pinned MASHINA LOADER planner. Only after the target layout, exact package payload and full-flash simulations pass is an artifact named MASHINA-STREAM-v0.6.2 uploaded. Do not flash the raw image directly.
 
 **Installation:** use MASHINA LOADER only (no embedded OTA). Back up existing performance data and use the loader's dry-run and same-unit backup match. Follow [first hardware test instructions](docs/FIRST-TEST.md).
 

@@ -54,4 +54,6 @@ int pv_headroom(const pv_player *p);
 void pv_render(pv_player *p,int16_t *out,int32_t *mix,uint32_t frames);
 unsigned pv_active(const pv_player *p);
 unsigned pv_track_active(const pv_player *p,unsigned t);
+/* Source WAV sample rate, or zero for an unprepared track. */
+uint32_t pv_track_rate(const pv_player *p,unsigned t);
 #endif

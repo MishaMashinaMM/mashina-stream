@@ -51,6 +51,10 @@ static void stop(pv_voice *a){a->active=0;if(++a->generation==0)a->generation=1;
 void pv_stop(pv_player *p){for(unsigned i=0;i<p->capacity;i++)stop(&p->voice[i]);}
 unsigned pv_active(const pv_player *p){unsigned n=0;for(unsigned i=0;i<p->capacity;i++)n+=!!p->voice[i].active;return n;}
 unsigned pv_track_active(const pv_player *p,unsigned t){unsigned n=0;for(unsigned i=0;i<p->capacity;i++)if(p->voice[i].active&&p->voice[i].track==t)n++;return n;}
+uint32_t pv_track_rate(const pv_player *p,unsigned t){
+    if(t>=PV_TRACKS||!(p->mask&(1u<<t)))return 0;
+    return p->sample[p->track[t].sample].rate;
+}
 static void note_on(pv_player *p,unsigned t,unsigned note){
     pv_track *tr=&p->track[t];const pv_sample *s=&p->sample[tr->sample];
     int diff=(int)note-(int)tr->root;

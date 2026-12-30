@@ -23,7 +23,7 @@ SDK_SHA256 = {
     "cfg/eq_cfg_hw.bin": "41167491bffed4651750719c973d2758adeb9021a5670d02d6a53c85ed80ea7d",
 }
 PRODUCT = "FM-1_9510"
-FILENAME = "MASHINA-STREAM-v0.6.1.fwsc"
+FILENAME = "MASHINA-STREAM-v0.6.2.fwsc"
 TAG = b"MASHINA-STREAM-APP-ONLY-V1".ljust(32, b"\0")
 APP_FIRST, APP_END, CAPACITY = 0x4000, 0x93000, 0x100000
 
@@ -145,7 +145,7 @@ def main():
             f"STREAM app-only research candidate; target {len(app)} B; FWSC {len(raw)} B\n"
             f"Loader {LOADER_REF}\nSDK {SDK_REF} (all three file hashes verified)\n"
             "Allowed flash range: 0x4000..0x92fff; no embedded OTA loader.\n"
-            +"\n".join(report)+"\nv0.6.1 adaptive streaming and K controls need physical test; new-chip writes not validated.\n")
+            +"\n".join(report)+"\nv0.6.2 11.025 kHz and mixed-rate playback need physical test; new-chip writes not validated.\n")
         shutil.copy(build/"stream-layout.txt",staged/"TARGET-LAYOUT.txt")
         shutil.copy(ROOT/"docs/FIRST-TEST.md",staged/"READ-ME-FIRST.md")
         shutil.copy(ROOT/"LICENSE",staged/"LICENSE")
