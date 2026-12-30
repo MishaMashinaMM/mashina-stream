@@ -36,9 +36,8 @@ static mf_entry selected[PV_TRACKS];
 static pv_player player;
 static pv_memory memory __attribute__((aligned(4)));
 static int32_t abuf[2u*HALF_WORDS] __attribute__((aligned(4)));
-static int16_t pcm[HALF_WORDS];
 static int32_t mix[HALF_FRAMES];
-static volatile uint32_t render_gate, gain=64, audio_late, audio_max_ticks;
+static volatile uint32_t render_gate, gain=64, audio_late, audio_max_ticks,audio_clipped;
 #define MIDI_RING 128u
 #define MIDI_QUEUE 64u
 static volatile uint8_t uart_ring[MIDI_RING] __attribute__((aligned(16)));
@@ -47,7 +46,7 @@ static stream_midi midi_parser;
 static uint16_t midi_events[MIDI_QUEUE];
 static volatile uint32_t midi_wr,midi_rd,midi_drops;
 static uint32_t midi_seen_drops;
-static volatile unsigned gate_mode;
+static volatile unsigned gate_mode,mix_mode=PV_MIX_SUM;
 
 static uint32_t last_half=2;
 static unsigned mounted, have_mask, enabled_mask, root[PV_TRACKS], channel[PV_TRACKS], index[PV_TRACKS], active_slot, playing, buffering;
@@ -122,11 +121,10 @@ void fm1_alnk0_irq(void){
     uint32_t gated=render_gate;
     __asm__ volatile("" ::: "memory");
     midi_dispatch(gated);
-    pv_render(gated?&player:0,pcm,mix,HALF_FRAMES);
-    /* Same 24-bit codec word scale as MATRIX: at full gain, -6 dBFS. */
-    int32_t *out=abuf+half*HALF_WORDS;
-    uint32_t g=gain;
-    for(unsigned i=0;i<HALF_WORDS;i++)out[i]=(int32_t)pcm[i]*(int32_t)g;
+    /* Wide accumulation preserves fixed per-voice levels in SUM mode.
+       Master gain precedes the final signed 24-bit clamp. */
+    audio_clipped+=pv_render_bus(gated?&player:0,abuf+half*HALF_WORDS,mix,
+                                HALF_FRAMES,mix_mode,gain);
     uint32_t elapsed=fm1_ticks()-t;
     if(elapsed>audio_max_ticks)audio_max_ticks=elapsed;
     if(fm1_audio_free_half()!=half)audio_late++;
@@ -287,11 +285,11 @@ static void knob_service(void){
     fm1_icfg_set(ie);fm1_irq_on();
     if(!mounted)return;
     if(k[0]){active_slot=clamped(active_slot,k[0],PV_TRACKS-1u);dirty=1;}
-    if(!edit_page){
+    if(edit_page==0u){
         if(k[2])change_source_mode(active_slot,k[2]>0);
         if(k[1])browse(k[1]);
         if(k[3]){channel[active_slot]=clamped(channel[active_slot],k[3],15);dirty=1;}
-    }else{
+    }else if(edit_page==1u){
         unsigned bit=1u<<active_slot;
         if(k[1]){
             if(k[1]>0&&(have_mask&bit))enabled_mask|=bit;
@@ -300,6 +298,8 @@ static void knob_service(void){
         }
         if(k[2]&&!(multi_mask&bit)){root[active_slot]=clamped(root[active_slot],k[2],127);dirty=1;}
         if(k[3]){gate_mode=k[3]>0;dirty=1;}
+    }else{
+        if(k[3]){mix_mode=k[3]>0?PV_MIX_SUM:PV_MIX_AVG;dirty=1;}
     }
 }
 static void prepare_failed(unsigned lane,int rc){
@@ -334,7 +334,7 @@ static void begin_play(void){
     buffering=0;
     /* Publish cached attacks and clear run counters atomically. */
     uint32_t ie=fm1_icfg();fm1_irq_off();
-    audio_late=0;audio_max_ticks=0;midi_drops=0;midi_seen_drops=0;midi_rd=midi_wr;
+    audio_late=0;audio_max_ticks=0;audio_clipped=0;midi_drops=0;midi_seen_drops=0;midi_rd=midi_wr;
     __asm__ volatile("" ::: "memory");render_gate=1;
     fm1_icfg_set(ie);fm1_irq_on();
     playing=1;pending_stop=0;status="MIDI ARMED";ui_row_next=0;dirty=1;
@@ -354,8 +354,10 @@ static void num_add(char *s,unsigned *i,uint32_t n){
     s[*i]=0;
 }
 static void ui_page(void){
-    textline(198,edit_page?"K1 TRK K2 ON/OFF K3 ROOT K4 GATE":"K1 TRK K2 FILE K3 S/M K4 CH",WHITE,1);
-    textline(211,"OCT- ASSIGN  OCT+ EDIT  BOTH:GATE",WHITE,1);
+    const char *hint=edit_page==0u?"K1 TRK K2 FILE K3 S/M K4 CH":
+        edit_page==1u?"K1 TRK K2 ON/OFF K3 ROOT K4 GATE":"K1 TRK   K4 AVG/SUM   SEL VOL";
+    textline(198,hint,WHITE,1);
+    textline(211,"OCT-/+: PAGE  BOTH: GATE",WHITE,1);
 }
 static void ui_static(void){
     textline(8,"MASHINA STREAM",BLUE,2);
@@ -367,7 +369,7 @@ static void ui_static(void){
 static void ui_row(unsigned row){
     char s[40]={0};unsigned i=0,y;uint16_t color=WHITE;
     if(row==0){
-        y=42;if(!playing&&!buffering)str_add(s,&i,edit_page?"EDIT ":"ASSIGN ");
+        y=42;if(!playing&&!buffering)str_add(s,&i,edit_page==0u?"ASSIGN ":edit_page==1u?"EDIT ":"MIX ");
         if(!playing&&!buffering&&!edit_page&&(have_mask&(1u<<active_slot))&&status[0]=='R'&&status[1]=='E'&&status[2]=='A'&&status[3]=='D'&&status[4]=='Y'&&status[5]==0)
             name_add(s,&i,selected[active_slot].name,22);
         else str_add(s,&i,status);
@@ -395,7 +397,7 @@ static void ui_row(unsigned row){
                 str_add(s,&i," U:");num_add(s,&i,player.track[lane].underruns);
                 str_add(s,&i," M:");num_add(s,&i,player.track[lane].min_buffered==UINT32_MAX?0:player.track[lane].min_buffered);
             }else{
-                if(edit_page){
+                if(edit_page==1u){
                     if(multi_mask&bit)str_add(s,&i," EXACT");
                     else{str_add(s,&i," R:");num_add(s,&i,root[lane]);}
                 }else{str_add(s,&i," CH:");num_add(s,&i,channel[lane]+1u);}
@@ -409,9 +411,11 @@ static void ui_row(unsigned row){
         str_add(s,&i,"US R/S:");num_add(s,&i,read_peak);str_add(s,&i," DMA:");num_add(s,&i,audio_late);
     }else if(row==8){
         y=161;
-        str_add(s,&i,"VOL ");num_add(s,&i,volume_percent);str_add(s,&i,"% ");
-        str_add(s,&i,gate_mode?"GATE":"ONE SHOT");str_add(s,&i," ISR:");
-        num_add(s,&i,audio_max_ticks/FM1_TICKS_PER_US);str_add(s,&i,"US");
+        str_add(s,&i,"V:");num_add(s,&i,volume_percent);str_add(s,&i,"% ");
+        str_add(s,&i,mix_mode==PV_MIX_SUM?"SUM ":"AVG ");
+        str_add(s,&i,gate_mode?"GATE":"SHOT");str_add(s,&i," ISR:");
+        num_add(s,&i,audio_max_ticks/FM1_TICKS_PER_US);
+        str_add(s,&i," CLP:");num_add(s,&i,audio_clipped);
     }else{y=174;str_add(s,&i,"LOST:");num_add(s,&i,midi_drops);str_add(s,&i," STEAL:");num_add(s,&i,player.steals);str_add(s,&i," MISS:");num_add(s,&i,player.rejected);str_add(s,&i," WAIT:");num_add(s,&i,player.waits);}
     if(!(ui_valid&(1u<<row))||ui_colors[row]!=color||memcmp(ui_cache[row],s,sizeof s)){
         textline(y,s,color,1);memcpy(ui_cache[row],s,sizeof s);ui_colors[row]=color;ui_valid|=1u<<row;
@@ -455,7 +459,7 @@ void fm1_cstart(void){
             unsigned e=oct_events;oct_events=0;
             if(e==BOTH){gate_mode^=1;dirty=1;}
             else if(!playing&&!buffering&&mounted){
-                edit_page=e==NEXT;ui_page();dirty=1;
+                edit_page=clamped(edit_page,e==NEXT?1:-1,2);ui_page();dirty=1;
             }
         }
         if(playing){

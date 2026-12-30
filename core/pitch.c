@@ -282,9 +282,9 @@ static inline int peek(const pv_player *p,const pv_voice *a,const pv_sample *s,
     }
     *out=pcm(c->ptr+2u*(i-c->first));return 1;
 }
-void pv_render(pv_player *p,int16_t *out,int32_t *mix,uint32_t frames){
-    if(!p){for(uint32_t j=0;j<2u*frames;j++)out[j]=0;return;}
+static unsigned collect_mix(pv_player *p,int32_t *mix,uint32_t frames){
     for(uint32_t j=0;j<frames;j++)mix[j]=0;
+    if(!p)return 1;
     unsigned count=0;
     for(unsigned i=0;i<p->capacity;i++){
         pv_voice *a=&p->voice[i];if(!a->active)continue;
@@ -330,6 +330,30 @@ void pv_render(pv_player *p,int16_t *out,int32_t *mix,uint32_t frames){
         if(pos>=s->samples)a->active=0;
         if(a->active&&!all_read(a,s)){uint32_t fill=available(a,s);if(fill<t->min_buffered)t->min_buffered=fill;}
     }
-    if(!count)count=1;
-    for(uint32_t j=0;j<frames;j++)out[2u*j]=out[2u*j+1u]=(int16_t)(mix[j]/(int32_t)count);
+    return count?count:1u;
+}
+void pv_render(pv_player *p,int16_t *out,int32_t *mix,uint32_t frames){
+    int32_t count=(int32_t)collect_mix(p,mix,frames);
+    for(uint32_t j=0;j<frames;j++)out[2u*j]=out[2u*j+1u]=(int16_t)(mix[j]/count);
+}
+uint32_t pv_render_bus(pv_player *p,int32_t *out,int32_t *mix,uint32_t frames,
+                       unsigned mode,unsigned gain){
+    int32_t count=(int32_t)collect_mix(p,mix,frames);
+    int32_t g=(int32_t)(gain>128u?128u:gain);
+    if(mode==PV_MIX_AVG){
+        /* Preserve the previous PCM16 average and codec scale exactly.
+           Average is already bounded; no limiter or clipping is needed. */
+        for(uint32_t j=0;j<frames;j++)out[2u*j]=out[2u*j+1u]=(mix[j]/count)*g;
+        return 0;
+    }
+    uint32_t clipped=0;
+    /* 17 voices * 32768 * 128 fits int32. Retain normal 6 dB single-voice
+       headroom, use the full signed 24-bit range for overlapping voices. */
+    for(uint32_t j=0;j<frames;j++){
+        int32_t x=mix[j]*g;
+        if(x>8388607){x=8388607;clipped++;}
+        else if(x< -8388608){x= -8388608;clipped++;}
+        out[2u*j]=out[2u*j+1u]=x;
+    }
+    return clipped;
 }

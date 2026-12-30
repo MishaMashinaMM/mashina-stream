@@ -11,6 +11,8 @@
 #define PV_BLOCKS 16u
 #define PV_MAX_SECTORS (PV_MAX_VOICES*8u)
 #define PV_NO_BLOCK 255u
+#define PV_MIX_SUM 0u
+#define PV_MIX_AVG 1u
 #define PV_ON 1u
 #define PV_OFF 2u
 #define PV_PANIC 3u
@@ -70,7 +72,13 @@ void pv_stop(pv_player *p);
 void pv_event(pv_player *p,unsigned e,unsigned gate);
 int pv_service(pv_player *p);
 int pv_headroom(const pv_player *p);
+/* Legacy averaged PCM16 renderer for native comparisons. */
 void pv_render(pv_player *p,int16_t *out,int32_t *mix,uint32_t frames);
+/* Signed 24-bit codec words, centered stereo. Gain is 0..128; mode SUM
+   preserves each voice level, AVG uses the old block-active average.
+   Returns number of saturated stereo frames; gain is applied BEFORE clipping. */
+uint32_t pv_render_bus(pv_player *p,int32_t *out,int32_t *mix,uint32_t frames,
+                       unsigned mode,unsigned gain);
 unsigned pv_active(const pv_player *p);
 unsigned pv_track_active(const pv_player *p,unsigned t);
 uint32_t pv_track_rate(const pv_player *p,unsigned t);

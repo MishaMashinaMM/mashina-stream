@@ -1,4 +1,4 @@
-# MASHINA STREAM v0.7 — instrument folders and multisampling
+# MASHINA STREAM v0.7.1 — SUM and AVG mixer
 
 **Experimental candidate.** Install only with the latest MASHINA LOADER on one
 previously tested old-flash-chip FM1. No OTA updater is embedded; do not use
@@ -15,21 +15,20 @@ simulation, but new-chip physical installation has not been verified here.
    must end in a three-digit MIDI note (000–127); 8.3 names are recommended.
    Put single WAVs directly in STREAMER if also testing transposed playback.
    The old USB root single-WAV workflow is available when STREAMER is absent.
-3. PLAY mounts. OCT- selects ASSIGN: K1 track, K2 source, K3 SINGLE/MULTI,
-   K4 channel. OCT+ selects EDIT: K1 track, K2 OFF/ON, K3 SINGLE root,
-   K4 global ONE SHOT/GATE. SELECT controls master volume. Both OCT toggle
+3. PLAY mounts. OCT-/OCT+ navigate ASSIGN (K1 track, K2 source, K3 SINGLE/MULTI,
+   K4 channel), EDIT (K1 track, K2 OFF/ON, K3 root, K4 ONE SHOT/GATE),
+   and MIX (K4 AVG/SUM). SELECT controls master volume. Both OCT toggle
    gate mode as before. For the first test turn off all tracks except one,
    assign PIANO in MULTI and channel 1, then PLAY to arm. Wait for MIDI ARMED.
-4. Test actual MIDI notes in the bank, including low/high notes, chords,
-   rapid retrigger and both gate modes. Missing notes are silent (MISS).
-   Compare the same instrument exported at different source rates. Stop and
-   add more instruments, including mixed SINGLE/MULTI and multiple channel-1
-   MULTI layers. Dense banks have shorter attack caches and some initial
-   prefill; note any perceptible latency. WAIT counts prefill starts, not
-   duration. The existing voice descriptor limit remains; there is no
-   additional per-track polyphony cap.
-5. Report audible dropouts/latency, U (per-track cumulative underruns),
-   M (minimum buffered bytes), DMA, ISR, USB, R/S, LOST, STEAL, MISS and WAIT.
+4. In default SUM, play a sustained note, then add another note or layer.
+   The original voice should retain its level. Compare the same chord in
+   AVG mode (MIX page, K4 counterclockwise), where the old compensation
+   should reduce per-voice level. Clockwise K4 restores SUM. Use STOP
+   before mode changes. In SUM, lower SELECT master volume if CLP increases
+   or clipping is audible. Check sustained chords, overlapping one-shots,
+   and previous SINGLE/MULTI playback at all three WAV rates.
+5. Report audible gain changes, distortion/dropouts/latency, U/M, DMA, ISR,
+   USB, R/S, LOST, STEAL, MISS, WAIT and CLP (clipped stereo frames since ARM).
    PLAY disarms for editing, retaining statistics. No reboot required.
 6. To return to the bootloader, hold both OCT keys at boot. Use your established
    loader/recovery workflow to install a known-good firmware if needed.

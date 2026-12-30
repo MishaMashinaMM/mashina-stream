@@ -2,7 +2,7 @@
 
 Standalone research firmware for streaming WAV audio directly from USB mass storage on the M-VAVE FM1.
 
-**Current status:** v0.1/v0.3/v0.4 continuous hardware passes (six streams at 22.05 and 44.1 kHz); v0.5 MIDI triggering hardware passed without reported dropouts, underruns or perceptible latency. v0.6 physically tested pitched playback: roughly three clean 44.1 kHz voices or six 22.05 kHz voices on one track; layered tracks appeared more efficient, no latency reported. v0.6.1 adaptive streaming physically tested: approximately 14 clean voices at 22.05 kHz and seven at 44.1 kHz. v0.6.2 verifies 11.025 kHz and mixed-rate playback; gated build passed. v0.7 adds per-note instrument folders and the ASSIGN/EDIT pages; physical test pending.
+**Current status:** v0.1/v0.3/v0.4 continuous hardware passes (six streams at 22.05 and 44.1 kHz); v0.5 MIDI triggering hardware passed without reported dropouts, underruns or perceptible latency. v0.6 physically tested pitched playback: roughly three clean 44.1 kHz voices or six 22.05 kHz voices on one track; layered tracks appeared more efficient, no latency reported. v0.6.1 adaptive streaming physically tested: approximately 14 clean voices at 22.05 kHz and seven at 44.1 kHz. v0.6.2 verifies 11.025 kHz and mixed-rate playback; gated build passed. v0.7 multisampling physically tested: approximately six simultaneous 44.1 kHz notes and 10–12 at either 22.05 or 11.025 kHz, across instruments, no perceptible triggering latency. v0.7.1 offers fixed-level SUM (default) and legacy AVG mixing; physical test pending.
 
 Six independently assignable tracks default to MIDI channel 1 and root 60 (C4). Each matching MIDI note triggers all enabled tracks. Classic variable-speed linear interpolation supports ±24 semitones; ONE SHOT ignores note-off, GATE releases matching notes, same-track/same-note retriggers restart. Tracks referencing the same file share an immutable attack (up to 4 KiB, ending at a sector boundary). A 72 KiB PCM pool supplies adaptive 512-byte streaming blocks, supporting up to 8 KiB buffered per voice when space permits. There are 12–17 voice descriptors depending on distinct enabled WAVs; root/channels can be edited separately, and oldest-voice replacement at descriptor exhaustion is counted. Every voice has an independent FAT-sector cache, avoiding metadata-cache contention. USB bandwidth/ISR timing determine physical usable polyphony, not the descriptor count. Centered mix averages active voices per block; fixed velocity.
 
@@ -58,21 +58,31 @@ initially assigned. Turn the rotary knobs while stopped:
 
 | Page | K1 | K2 | K3 | K4 |
 |---|---|---|---|---|
-| ASSIGN (OCT-) | Track | WAV / instrument folder | SINGLE / MULTI | MIDI channel |
-| EDIT (OCT+) | Track | OFF / ON | Root (SINGLE only) | ONE SHOT / GATE (global) |
+| ASSIGN | Track | WAV / instrument folder | SINGLE / MULTI | MIDI channel |
+| EDIT | Track | OFF / ON | Root (SINGLE only) | ONE SHOT / GATE (global) |
+| MIX | Track | — | — | AVG / SUM (global) |
 
 Changing SINGLE/MULTI selects the first available source in that mode;
 use K2 to choose another. Changing modes requires stopping, as does other
-track editing. Both OCT buttons toggle global ONE SHOT/GATE, including while
+track editing. OCT-/OCT+ move backward/forward through ASSIGN, EDIT, MIX. Both OCT buttons toggle global ONE SHOT/GATE, including while
 armed. SELECT adjusts master volume. Track rows display S/M, source name,
 source rate after arming (MIX for mixed-rate banks), and U/M during playback.
 The selected full source name appears on ASSIGN when ready. N is the number
 of indexed notes after arming; WAIT and MISS appear on the performance row.
 Hold both OCT at boot for UBOOT. USB is read-only.
 
+**Global mixer:** SUM is the default: each voice retains its original level
+as other notes or tracks join. AVG is the previous block-wise average of
+sounding voices. The master SELECT gain is applied to the wide mix before
+final signed 24-bit saturation, with the same single-voice gain scale.
+CLP counts saturated stereo frames since arming. If CLP rises or distortion is
+audible in SUM mode, reduce master volume. AVG remains available when
+automatic gain compensation is desired. MIX mode can be changed while stopped;
+clockwise K4 selects SUM, counterclockwise AVG. No flash/USB settings writes.
+
 ### Target build (developer only)
 
-`make target TOOLCHAIN=/path/to/pi32v2` cross-compiles and audits the XIP image with a 128 KiB size ceiling and 96 KiB RAM region. GitHub's STREAM FM1 target and FWSC audit uses the pinned pi32v2 LLVM toolchain, verified SDK files and pinned MASHINA LOADER planner. Only after the target layout, exact package payload and full-flash simulations pass is an artifact named MASHINA-STREAM-v0.7 uploaded. Do not flash the raw image directly.
+`make target TOOLCHAIN=/path/to/pi32v2` cross-compiles and audits the XIP image with a 128 KiB size ceiling and 96 KiB RAM region. GitHub's STREAM FM1 target and FWSC audit uses the pinned pi32v2 LLVM toolchain, verified SDK files and pinned MASHINA LOADER planner. Only after the target layout, exact package payload and full-flash simulations pass is an artifact named MASHINA-STREAM-v0.7.1 uploaded. Do not flash the raw image directly.
 
 **Installation:** use MASHINA LOADER only (no embedded OTA). Back up existing performance data and use the loader's dry-run and same-unit backup match. Follow [first hardware test instructions](docs/FIRST-TEST.md).
 

@@ -240,8 +240,39 @@ static void parser(void){
     assert(!midi_pitched_byte(&m,64)&&midi_pitched_byte(&m,0)==PV_EVENT(PV_OFF,2,64));
     assert(!midi_pitched_byte(&m,0xb5)&&!midi_pitched_byte(&m,123)&&midi_pitched_byte(&m,0)==PV_EVENT(PV_PANIC,5,0));
 }
+static void mix_levels(void){
+    pv_player p={0};p.memory=&memory;p.samples=1;p.arena_used=PV_PAGE;
+    p.sample[0]=(pv_sample){.cached=4,.samples=4,.rate=44100};
+    const int16_t wave[4]={10000,-10000,32767,-32768};
+    for(unsigned i=0;i<4;i++)le(memory.pages[0]+2u*i,(uint16_t)wave[i],2);
+    for(unsigned t=0;t<PV_TRACKS;t++)p.track[t]=(pv_track){.root=60,.min_buffered=UINT32_MAX,.rate=44100};
+    pv_arm(&p,&memory);
+    int32_t out[8],mix[4];
+    p.mask=1;pv_event(&p,PV_EVENT(PV_ON,0,60),0);
+    assert(!pv_render_bus(&p,out,mix,4,PV_MIX_SUM,128));
+    for(unsigned i=0;i<4;i++)assert(out[2*i]==wave[i]*128&&out[2*i+1]==out[2*i]);
+    p.mask=3;pv_event(&p,PV_EVENT(PV_ON,0,60),0);
+    assert(!pv_render_bus(&p,out,mix,4,PV_MIX_SUM,128));
+    for(unsigned i=0;i<4;i++)assert(out[2*i]==wave[i]*256&&out[2*i+1]==out[2*i]);
+    p.mask=63;pv_event(&p,PV_EVENT(PV_ON,0,60),0);
+    assert(pv_render_bus(&p,out,mix,4,PV_MIX_SUM,128)==2);
+    assert(out[0]==7680000&&out[2]==-7680000&&out[4]==8388607&&out[6]==-8388608);
+    for(unsigned i=0;i<4;i++)assert(out[2*i]==out[2*i+1]);
+    pv_event(&p,PV_EVENT(PV_ON,0,60),0);
+    assert(!pv_render_bus(&p,out,mix,4,PV_MIX_SUM,32));
+    for(unsigned i=0;i<4;i++)assert(out[2*i]==wave[i]*6*32);
+    pv_event(&p,PV_EVENT(PV_ON,0,60),0);
+    assert(!pv_render_bus(&p,out,mix,4,PV_MIX_AVG,128));
+    for(unsigned i=0;i<4;i++)assert(out[2*i]==wave[i]*128);
+    pv_event(&p,PV_EVENT(PV_ON,0,60),0);
+    assert(!pv_render_bus(&p,out,mix,4,PV_MIX_SUM,0));
+    for(unsigned i=0;i<8;i++)assert(!out[i]);
+    assert(!pv_render_bus(0,out,mix,4,PV_MIX_SUM,128));
+    for(unsigned i=0;i<8;i++)assert(!out[i]);
+    puts("STREAM SUM fixed voice levels, AVG compatibility, gain-before-clip PASS");
+}
 int main(void){
-    parser();exact(44100,6,60,65536);exact(22050,6,72,65536);
+    mix_levels();parser();exact(44100,6,60,65536);exact(22050,6,72,65536);
     exact(44100,1,72,131072);exact(44100,1,48,32768);
     exact(22050,1,67,49096);
     exact(11025,6,60,16384);exact(11025,1,48,8192);
